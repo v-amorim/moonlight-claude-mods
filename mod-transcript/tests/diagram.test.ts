@@ -11,6 +11,14 @@ test('the page carries the chart escaped, mermaid from the CDN and the Moonlight
   expect(page).not.toContain('<x>')
 })
 
+test('the page pans and zooms: toolbar, wheel, drag, keys, and a fit to the window once rendered', () => {
+  const page = diagramPage('graph TD\n  A-->B')
+  for (const id of ['zoomOut', 'fit', 'zoomIn']) expect(page).toContain(`id="${id}"`)
+  for (const hook of ["'wheel'", "'pointerdown'", "'keydown'", "'dblclick'", "'resize'"]) expect(page).toContain(hook)
+  expect(page).toContain('startOnLoad: false')
+  expect(page).toMatch(/el\.style\.maxWidth = 'none'\s+fit\(\)/)
+})
+
 test('only a mermaid fence gets the diagram pill', () => {
   expect(isMermaid('mermaid')).toBe(true)
   expect(isMermaid('Mermaid')).toBe(true)
