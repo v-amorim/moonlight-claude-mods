@@ -42,7 +42,7 @@ export default {
     "continue": "The context was cleared to make room. Continue the open task from this handoff.",
     "awaitWork": "The context was cleared to make room. Work started before the clear is still running: wait for its results and carry on from this handoff.",
     "noHandoff": "No handoff written yet, nothing was cleared",
-    "inflight": "Still running from before the clear. Their results arrive in this session, and each can be read or stopped by its id:\n{list}",
+    "inflight": "Still running from before the clear. Let them finish: each report arrives in this session on its own, and each can be read or stopped by its id. Do not resume or message an old agent for new work; start a fresh agent from a short handoff instead. Stop a leftover watch or monitor shell listed here once its agent ends:\n{list}",
     "openPrevious": "Open previous",
     "clearFailed": "Could not run /clear at the mark, nothing was sent",
     "carried": "Carried over: {goal}",

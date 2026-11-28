@@ -6,7 +6,7 @@ import { latestTitle, lateNext, planNames, remember } from '../hooks/titles'
 import { bytesOf, scanTail, textOf } from '../hooks/tail'
 import { readJoin } from '../hooks/window'
 import { hasInflight, inflightLines, MAX_AGE_S, NONE as NO_WORK, readInflight, stopFile } from '../hooks/inflight'
-import { archiveLedger, archiveMarkdown, countGates, MAX_PENDING, pendingCandidates } from '../hooks/ledger'
+import { archiveLedger, archiveMarkdown, countGates, GATES_FRESH_MS, MAX_PENDING, pendingCandidates } from '../hooks/ledger'
 import { autoPrompt, capWords, clampCompactAt, clampCompactTokens, clampEvery, digest, emptyLedger, flip, gatherFragments, type Delta, isDue, mergeDelta, mergeFragments, parseRelated, parseUpdate, ledgerMarkdown, readLedger, restoreContext, shouldCompact, yieldsToManual } from '../hooks/ledger'
 
 // Automatic handoff is opt-in, so these tests turn it on unless a test sets its own value.
@@ -269,13 +269,14 @@ test('the restore inlines open tasks and live decisions, counts the rest, points
   expect(context).not.toContain('Use PostgreSQL, not MySQL')
   expect(context).not.toContain('Link colour was too dim')
   expect(context).toContain('2 problems, 2 ideas, 1 pick')
-  expect(context).toContain('Read /d/ledger.md before proposing an option, changing a look, retrying a fix, or answering what is next.')
+  expect(context).toContain('Before proposing an option, changing a look, retrying a fix or answering what is next, search /d/ledger.md for the topic with Grep and read only the matching lines.')
+  expect(context).not.toContain('Read /d/ledger.md')
   expect(context).toMatch(/ledger beats this handoff/)
   expect(context).toContain('In replies, name each item in plain words and never cite its id.')
   expect(context).not.toMatch(/ignore|disregard|override/i)
 })
 
-test('the restore caps the inlined lists near 700 words and lists the rest by id', () => {
+test('the restore caps the inlined lists near 700 words and counts the rest without ids', () => {
   const filler = (n: number) => `item ${n} ${'word '.repeat(48)}`.trim()
   const ledger = mergeDelta(emptyLedger(1, 's1'), { ...NONE, opened: Array.from({ length: 12 }, (_, n) => filler(n)), decisions: Array.from({ length: 12 }, (_, n) => filler(n + 100)) }, 2)
   const context = restoreContext({ ...ledger, handoff: 'H' }, '/d/ledger.md')
@@ -283,10 +284,17 @@ test('the restore caps the inlined lists near 700 words and lists the rest by id
   expect(shown.length).toBeLessThan(24)
   expect(shown.length).toBeGreaterThan(8)
   expect(wordsOf(shown.join(' '))).toBeLessThanOrEqual(700 + shown.length)
-  const rest = /By id only, text in \/d\/ledger\.md: ([^\n]+)/.exec(context)![1]!
-  expect(rest.split(', ').length + shown.length).toBe(24)
-  expect(rest).toContain('d12')
-  expect(restoreContext({ ...emptyLedger(1, 's1'), handoff: 'H' }, '/d/ledger.md')).not.toContain('By id only')
+  const rest = Number(/(\d+) more open tasks and decisions are in \/d\/ledger\.md, not shown here\./.exec(context)![1])
+  expect(rest + shown.length).toBe(24)
+  expect(context.split('\n\n').slice(0, -1).join('\n\n')).not.toMatch(/\bd12\b/)
+  expect(context).not.toContain('By id only')
+  expect(restoreContext({ ...emptyLedger(1, 's1'), handoff: 'H' }, '/d/ledger.md')).not.toContain('not shown here.\n')
+  expect(restoreContext({ ...emptyLedger(1, 's1'), handoff: 'H' }, '/d/ledger.md')).not.toMatch(/more open tasks? (and|or) decisions?/)
+})
+
+test('a single item past the cap is counted in the singular', () => {
+  const ledger = mergeDelta(emptyLedger(1, 's1'), { ...NONE, opened: ['short', `long ${'word '.repeat(30)}`.trim()] }, 2)
+  expect(restoreContext({ ...ledger, handoff: 'H' }, '/d/ledger.md', 10)).toContain('1 more open task or decision is in /d/ledger.md, not shown here.')
 })
 
 test('gates are counted from their checkboxes, open and total', () => {
@@ -295,12 +303,25 @@ test('gates are counted from their checkboxes, open and total', () => {
 })
 
 test('the restore tells the next session to adopt each unfinished gates run, right after the handoff', () => {
-  const run = { session: 'old-sid', dir: 'C:/h/.claude/gates/yasb/old-sid', open: 7, total: 58 }
-  const context = restoreContext(seeded(), '/d/ledger.md', undefined, [run])
+  const run = { session: 'old-sid', dir: 'C:/h/.claude/gates/yasb/old-sid', open: 7, total: 58, mtime: 1000 }
+  const context = restoreContext(seeded(), '/d/ledger.md', undefined, [run], 1000 + GATES_FRESH_MS)
   expect(context).toContain('7 of 58 gates open in C:/h/.claude/gates/yasb/old-sid')
   expect(context).toContain('gate-check.mjs --adopt old-sid')
   expect(context.indexOf('--adopt')).toBeLessThan(context.indexOf('Open tasks, from the ledger'))
+  expect(context).not.toContain('older gates run')
   expect(restoreContext(seeded(), '/d/ledger.md')).not.toContain('--adopt')
+})
+
+test('gates runs untouched for over 7 days share one short line instead of an adopt order each', () => {
+  const now = 100 * GATES_FRESH_MS
+  const old = (session: string) => ({ session, dir: `C:/h/.claude/gates/yasb/${session}`, open: 3, total: 9, mtime: now - GATES_FRESH_MS - 1 })
+  const fresh = { session: 'new-sid', dir: 'C:/h/.claude/gates/yasb/new-sid', open: 2, total: 4, mtime: now - 60_000 }
+  const context = restoreContext(seeded(), '/d/ledger.md', undefined, [old('a-sid'), fresh, old('b-sid')], now)
+  expect(context).toContain('gate-check.mjs --adopt new-sid')
+  expect(context).not.toContain('--adopt a-sid')
+  expect(context).not.toContain('--adopt b-sid')
+  expect(context).toContain('2 older gates runs are unfinished under C:/h/.claude/gates; adopt one only if the work touches it.')
+  expect(restoreContext(seeded(), '/d/ledger.md', undefined, [old('a-sid')], now)).toContain('1 older gates run is unfinished under C:/h/.claude/gates;')
 })
 
 test('the restore reads as facts with the ledger path', () => {
@@ -559,7 +580,7 @@ test('after the clear, an open task submits one continue prompt carrying the han
   expect(w.submittedText).toHaveLength(1)
   expect(w.submittedText[0]).toContain('Continue the open task')
   expect(w.submittedText[0]).toContain('HANDOFF-TWO')
-  expect(w.submittedText[0]).toContain(`Read ${MD_FILE} before proposing an option`)
+  expect(w.submittedText[0]).toContain(`search ${MD_FILE} for the topic with Grep`)
   expect(w.filled).toEqual([])
   await $.prompt.submit({ text: 'and add a cache', wait: false, origin: COMPOSER } as never)
   expect(w.prompts.filter(item => item.system.includes('compare'))).toHaveLength(0)
@@ -756,6 +777,9 @@ test('a scheduled wake-up also keeps the handoff in place, and an open task keep
   expect(w.clears).toEqual(['clear'])
   expect(w.submittedText[0]).toContain('Continue the open task')
   expect(w.submittedText[0]).toContain('- scheduled c1: check the deploy')
+  expect(w.submittedText[0]).toContain('Let them finish: each report arrives in this session on its own')
+  expect(w.submittedText[0]).toContain('Do not resume or message an old agent for new work; start a fresh agent from a short handoff instead.')
+  expect(w.submittedText[0]).toContain('Stop a leftover watch or monitor shell listed here once its agent ends:\n- scheduled c1')
   await band.unmount()
 })
 
@@ -1088,7 +1112,7 @@ test('the next prompt after a compaction carries the handoff and the ledger path
   await $.prompt.submit({ text: 'go on', wait: false, origin: COMPOSER } as never)
   await $.prompt.submit({ text: 'and again', wait: false, origin: COMPOSER } as never)
   expect(w.submitted[0]?.[0]).toContain('HANDOFF-ONE')
-  expect(w.submitted[0]?.[0]).toContain(`Read ${MD_FILE} before proposing an option`)
+  expect(w.submitted[0]?.[0]).toContain(`search ${MD_FILE} for the topic with Grep`)
   expect(w.submitted[0]?.[0]).toContain('- t1 Write the schema')
   expect(w.submitted[0]?.[0]).toContain('- d1 Use PostgreSQL, not MySQL')
   expect(w.submitted[1]).toBeUndefined()
@@ -1330,7 +1354,8 @@ test('the restore of a merged chain with over a hundred tasks stays near its cap
   const many = mergeDelta(emptyLedger(1, 's1'), { ...NONE, opened: Array.from({ length: 130 }, (_, n) => `task ${n} ${'word '.repeat(12)}`.trim()), decisions: Array.from({ length: 55 }, (_, n) => `decision ${n} ${'word '.repeat(20)}`.trim()) }, 2)
   const context = restoreContext({ ...many, handoff: 'H' }, '/d/ledger.md')
   expect(wordsOf(context)).toBeLessThan(700 + 150)
-  expect(context).toMatch(/, and \d+ more in the file/)
+  expect(context).toMatch(/\d+ more open tasks and decisions are in \/d\/ledger\.md, not shown here\./)
+  expect(context).not.toMatch(/\bt1\d\d\b/)
 })
 
 const SUMMARY = { role: 'user', text: 'SUMMARY-OF-EARLIER', toolUses: [] }
@@ -1396,7 +1421,7 @@ test('the restore waits for a person\'s prompt: a prompt inside a turn or from a
   expect(w.submitted[1]).toBeUndefined()
   await $.prompt.submit({ text: 'go on', wait: false, origin: COMPOSER } as never)
   expect(w.submitted[2]?.[0]).toContain('HANDOFF-ONE')
-  expect(w.submitted[2]?.[0]).toContain(`Read ${MD_FILE} before proposing an option`)
+  expect(w.submitted[2]?.[0]).toContain(`search ${MD_FILE} for the topic with Grep`)
 })
 
 test('a second compaction restores again; two prompts between them carry once', async ($, on) => {

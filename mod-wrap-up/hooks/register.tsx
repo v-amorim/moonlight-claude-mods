@@ -631,7 +631,10 @@ async function unfinishedRuns($: EngineInterface, ledger: Ledger, skip = ''): Pr
         const files = [`${dir}/GATES.md`, ...leaves.map(entry => `${dir}/gates/${entry.name}`)]
         const counts = await Promise.all(files.map(file => $.fs.read(file).then(body => countGates(String(body)), () => ({ open: 0, total: 0 }))))
         const open = counts.reduce((sum, count) => sum + count.open, 0)
-        if (open > 0) runs.push({ session, dir, open, total: counts.reduce((sum, count) => sum + count.total, 0) })
+        if (open === 0) continue
+        const top = await $.fs.stat(`${dir}/GATES.md`).then(stat => stat.mtimeMs, () => 0)
+        const mtime = Math.max(top, ...leaves.map(entry => entry.mtimeMs))
+        runs.push({ session, dir, open, total: counts.reduce((sum, count) => sum + count.total, 0), mtime })
       }
     }
     return runs
@@ -829,7 +832,7 @@ async function handOffAtMark($: EngineInterface, token: number) {
     }
     const ledger = await tidyAtHandoff($, dir, loaded)
     // Read before the clear, so this session's own run counts: the session after the clear has a new id.
-    const restored = restoreContext(ledger, mdOf(dir), undefined, await unfinishedRuns($, ledger))
+    const restored = restoreContext(ledger, mdOf(dir), undefined, await unfinishedRuns($, ledger), await $.clock.now())
     const carried = keepsWork ? `${restored}\n\n${fill(text.auto.inflight, { list: inflightLines(work) })}` : restored
     // A running task's notification starts a turn on its own, so the handoff must already be in the conversation: it is sent, never only filled.
     const lead = ledger.tasks.some(task => task.status === 'open') ? text.auto.continue : keepsWork ? text.auto.awaitWork : ''
@@ -894,7 +897,7 @@ async function runAuto($: EngineInterface) {
 async function restoreFrom($: EngineInterface) {
   const dir = await ledgerDir($)
   const ledger = dir ? await loadLedger($, dir) : null
-  return ledger?.handoff ? restoreContext(ledger, mdOf(dir), undefined, await unfinishedRuns($, ledger, await $.session.id())) : ''
+  return ledger?.handoff ? restoreContext(ledger, mdOf(dir), undefined, await unfinishedRuns($, ledger, await $.session.id()), await $.clock.now()) : ''
 }
 
 function showChoice($: EngineInterface, carry: Carry, goal: string, link: Link = NO_LINK, previous = '') {
@@ -923,7 +926,7 @@ async function decideAfterClear($: EngineInterface, prompt: string) {
     await keepApplied($, [plan.next])
     if (plan.next) $.clock.after(0, () => void rename($, plan.next, text.renameFailed))
     showChoice($, 'carried', ledger.goal, plan, await reopenable($, clearedFrom))
-    return ledger.handoff ? restoreContext(ledger, mdOf(dir), undefined, await unfinishedRuns($, ledger, id)) : ''
+    return ledger.handoff ? restoreContext(ledger, mdOf(dir), undefined, await unfinishedRuns($, ledger, id), await $.clock.now()) : ''
   }
   held = chain
   chain = id

@@ -399,15 +399,15 @@ export function pendingCandidates(ledger: Ledger | null, home: string): { sure: 
 
 export const RESTORE_WORDS = 700
 
-// A merged chain can leave hundreds of items out; past this many the ids stop being a useful list.
-const MAX_IDS = 40
-
 const wordCount = (line: string) => line.split(/\s+/).filter(Boolean).length
 
 const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`
 
 // An /execute gates run (GATES.md and gates/*.md under ~/.claude/gates/<repo>/<session>) that still has unchecked boxes.
-export type GatesRun = { session: string; dir: string; open: number; total: number }
+export type GatesRun = { session: string; dir: string; open: number; total: number; mtime: number }
+
+// A run nobody touched for a week is likely abandoned, so it gets one shared line instead of an adopt order on every handoff.
+export const GATES_FRESH_MS = 7 * 24 * 60 * 60 * 1000
 
 export function countGates(markdown: string) {
   const boxes = markdown.match(/^\s*- \[[ xX]\] /gm) ?? []
@@ -418,11 +418,14 @@ export function countGates(markdown: string) {
 const adoptLine = (run: GatesRun) =>
   `An /execute gates run from an earlier session is unfinished: ${run.open} of ${run.total} gates open in ${run.dir}. Before any gate work, adopt it into this session with the execute skill's checker: \`node <execute skill>/scripts/gate-check.mjs --adopt ${run.session}\`.`
 
+const olderRunsLine = (older: GatesRun[]) =>
+  older.length ? `${plural(older.length, 'older gates run')} ${older.length === 1 ? 'is' : 'are'} unfinished under ${older[0]!.dir.replace(/\/[^/]+\/[^/]+$/, '')}; adopt one only if the work touches it.` : ''
+
 // What the next prompt carries after a compaction or a carried clear, stated as facts: the handoff, then open tasks and live decisions inlined up to a word cap.
-export function restoreContext(ledger: Ledger, mdPath: string, cap = RESTORE_WORDS, runs: GatesRun[] = []) {
+export function restoreContext(ledger: Ledger, mdPath: string, cap = RESTORE_WORDS, runs: GatesRun[] = [], now = Date.now()) {
   const skipped: string[] = []
   let used = 0
-  // Once one item misses the cap every later one goes by id, so the shown lines are always a prefix.
+  // Once one item misses the cap every later one is only counted, so the shown lines are always a prefix.
   const take = (items: { id: string; text: string }[]) => {
     const shown: string[] = []
     for (const item of items) {
@@ -433,18 +436,20 @@ export function restoreContext(ledger: Ledger, mdPath: string, cap = RESTORE_WOR
         shown.push(line)
       }
     }
-    return items.length ? shown.join('\n') || '(by id below)' : 'none'
+    return items.length ? shown.join('\n') || '(none shown, see the count below)' : 'none'
   }
   const taskLines = take(openTasks(ledger))
   const decisionLines = take(liveDecisions(ledger))
   const dropped = staleTasks(ledger).length
+  const isFresh = (run: GatesRun) => now - run.mtime <= GATES_FRESH_MS
   return [
     `Earlier in this work, a handoff was written:\n${ledger.handoff}`,
-    ...runs.map(adoptLine),
+    ...runs.filter(isFresh).map(adoptLine),
+    olderRunsLine(runs.filter(run => !isFresh(run))),
     `Open tasks, from the ledger:\n${taskLines}`,
     `Decisions in force, from the ledger:\n${decisionLines}`,
-    skipped.length ? `By id only, text in ${mdPath}: ${skipped.slice(0, MAX_IDS).join(', ')}${skipped.length > MAX_IDS ? `, and ${skipped.length - MAX_IDS} more in the file` : ''}` : '',
-    `The ledger also holds ${plural(ledger.problems.length, 'problem')}, ${plural(ledger.ideas.length, 'idea')}, ${plural(ledger.picks.length, 'pick')}, not shown here.${dropped ? ` ${plural(dropped, 'open task')} from over 7 days before the last update count as dropped and are listed last in the file.` : ''} Read ${mdPath} before proposing an option, changing a look, retrying a fix, or answering what is next. The ledger beats this handoff when they disagree.`,
+    skipped.length ? `${skipped.length} more ${skipped.length === 1 ? 'open task or decision is' : 'open tasks and decisions are'} in ${mdPath}, not shown here.` : '',
+    `The ledger also holds ${plural(ledger.problems.length, 'problem')}, ${plural(ledger.ideas.length, 'idea')}, ${plural(ledger.picks.length, 'pick')}, not shown here.${dropped ? ` ${plural(dropped, 'open task')} from over 7 days before the last update count as dropped and are listed last in the file.` : ''} Before proposing an option, changing a look, retrying a fix or answering what is next, search ${mdPath} for the topic with Grep and read only the matching lines. The ledger beats this handoff when they disagree.`,
     'Ids such as t5 or d12 are the ledger\'s own labels and mean nothing to the person. In replies, name each item in plain words and never cite its id.',
   ]
     .filter(Boolean)
