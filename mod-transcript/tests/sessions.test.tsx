@@ -347,6 +347,17 @@ test('a plugin\'s handoff prompt drawn first under a temporary id stays #1 and k
   expect(await drawnText(stored)).toContain('previous chat · 2 exchanges')
 })
 
+test('a command turn opened live after the clear, as mod-wrap-up\'s /rename, leaves the card on the first prompt', WRAP_UP, async ($, on) => {
+  on('turn.start', (_$: unknown, e: { turnId: string }) => ({ turnId: e.turnId }))
+  const { clock, start, prompt } = world($, on)
+  await start('a', '/t/a.jsonl', 'startup')
+  await handoff($, 'a')
+  await start('c', '/t/c.jsonl', 'clear')
+  await clock.settle()
+  await $.turn.start({ turnId: 'r', text: '<command-message>rename</command-message>\n<command-name>/rename</command-name>\n<command-args>demo #2</command-args>' } as never)
+  expect(await drawnText(await prompt(301, 'gamma one'))).toContain('previous chat · 2 exchanges')
+})
+
 test('a /clear with no handoff, or a flag for another session, draws no previous chat', WRAP_UP, async ($, on) => {
   const { start, prompt } = world($, on)
   await start('a', '/t/a.jsonl', 'startup')

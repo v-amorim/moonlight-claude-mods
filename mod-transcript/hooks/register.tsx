@@ -1744,11 +1744,13 @@ export const register: Register = (on, options) => {
     )
     if (!turn) return row
     // An open old turn's calls draw file cards, which need the theme and the session's folders.
-    if (turn === log.turns[0] && previous) {
+    // A command turn never draws a prompt row of its own, so the card goes above the first turn that does.
+    const isFirst = turn === log.turns.find(each => !each.command)
+    if (isFirst && previous) {
       ensureTheme($)
       await loadRoots($)
     }
-    const above = turn === log.turns[0] ? previousCard({ Box, Button, Client, Link, Markdown, Text }, $, widthOf(e)) : null
+    const above = isFirst ? previousCard({ Box, Button, Client, Link, Markdown, Text }, $, widthOf(e)) : null
     if (!hasHead(turn)) return <Box key="toggle-prompt" flexDirection="column" flexGrow={1}>{above}{row}{opening({ Box, Client })}</Box>
 
     const isOpen = isTurnOpen(flips.turns, turn)
