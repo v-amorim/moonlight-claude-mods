@@ -1295,7 +1295,7 @@ export const register: Register = (on, options) => {
   autoOn = options.auto_handoff === true
   every = clampEvery(options.auto_every)
   compactOn = options.auto_compact === true
-  newWindow = options.new_window !== false
+  newWindow = options.new_window === true
   marks = { percent: clampCompactAt(options.compact_at), tokens: clampCompactTokens(options.compact_at_tokens) }
   look = lookFor(iconMode === 'nerd')
 
@@ -1339,6 +1339,10 @@ export const register: Register = (on, options) => {
     if (e.reason === 'clear') {
       clearedFrom = e.sessionId
       const now = await $.clock.now()
+      // mod-transcript shows the chat this clear left only when a handoff carries it over.
+      if (carriedAt !== null || isFresh(await $.store.get('pending'), now)) {
+        await $.state.set({ plugin: 'mod-wrap-up', key: 'handoff' }, { from: e.sessionId, at: now }).catch(() => undefined)
+      }
       awaitFirst = autoOn && !yieldsToManual(manualAt, now) && !yieldsToManual(carriedAt, now)
       manualAt = null
       carriedAt = null

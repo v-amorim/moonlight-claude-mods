@@ -1,6 +1,6 @@
 {
   "name": "mod-wrap-up",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "Wrap up: hand off to a fresh session (summarize, /clear, fill the handoff) or fill a /compact that keeps what you pick",
   "license": "MIT",
   "author": {
@@ -51,7 +51,7 @@
       "type": "boolean",
       "title": "Hand off to a new tab",
       "description": "A handoff opens the next session in a new tab of this Windows Terminal window instead of clearing this one. This session stays open with its automatic handoff stopped, so you close it when you are done. Off, or without Windows Terminal, the handoff clears this session as before. An automatic handoff with background work still running also clears, since that work cannot move to another tab",
-      "default": true
+      "default": false
     },
     "compact_at": {
       "type": "number",

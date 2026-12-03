@@ -487,6 +487,7 @@ test('a rate limit on Sonnet is not retried on another model', async ($, on) => 
 })
 
 const FULL = { options: { auto_compact: true, icons: 'safe' } } as const
+const WINDOWED = { options: { ...FULL.options, new_window: true } } as const
 const COUNTDOWN_LINE = 'Context at 132K (66%), handing off in 5 s'
 
 async function atTheMark($: any, on: any, files = autoFiles(), reply: () => unknown = () => UPDATE('HANDOFF-TWO'), kept: Record<string, unknown> = {}) {
@@ -600,6 +601,28 @@ test('after the clear, a ledger with no open task fills the handoff and submits 
   await band.unmount()
 })
 
+async function flaggedAtTheMark($: any, on: any, ledger = seeded()) {
+  const set: unknown[] = []
+  on('state.set', (_$: unknown, e: { plugin: string; key: string; value: unknown }) => {
+    if (e.plugin === 'mod-wrap-up' && e.key === 'handoff') set.push(e.value)
+    return { value: { isSet: true, version: 1 } }
+  })
+  const { w, band } = await atTheMark($, on, autoFiles(ledger))
+  await w.clock.advance(5000)
+  await w.clock.advance(1000)
+  await band.unmount()
+  return set
+}
+
+test('the handoff at the mark flags the session it cleared when an open task is sent', FULL, async ($, on) => {
+  expect(await flaggedAtTheMark($, on)).toEqual([{ from: 's1', at: expect.any(Number) }])
+})
+
+test('the handoff at the mark flags the session it cleared when the handoff is only filled', FULL, async ($, on) => {
+  const done = { ...seeded(), tasks: seeded().tasks.map(task => ({ ...task, status: 'done' as const })) }
+  expect(await flaggedAtTheMark($, on, done)).toEqual([{ from: 's1', at: expect.any(Number) }])
+})
+
 test('a refused clear at the mark sends and fills nothing', FULL, async ($, on) => {
   const { w, band } = await atTheMark($, on)
   w.flags.clearFails = true
@@ -660,7 +683,7 @@ function joiningWindow(on: any, runs: string[][]) {
   return seen
 }
 
-test('with Windows Terminal the handoff at the mark opens the next session in a new window and keeps this one, with its automatic handoff stopped', FULL, async ($, on) => {
+test('with Windows Terminal the handoff at the mark opens the next session in a new window and keeps this one, with its automatic handoff stopped', WINDOWED, async ($, on) => {
   const runs: string[][] = []
   const seen = joiningWindow(on, runs)
   const { w, band } = await atTheMark($, on, namedFiles())
@@ -688,7 +711,7 @@ test('with Windows Terminal the handoff at the mark opens the next session in a 
   await band.unmount()
 })
 
-test('a window that starts but never picks up the handoff leaves this session handing off by a clear after 30 s, its join emptied', FULL, async ($, on) => {
+test('a window that starts but never picks up the handoff leaves this session handing off by a clear after 30 s, its join emptied', WINDOWED, async ($, on) => {
   const runs: string[][] = []
   on('process.run', (_$: unknown, e: { argv: readonly string[] }) => (runs.push([...e.argv]), WINDOW_OK))
   const { w, band } = await atTheMark($, on, namedFiles())
@@ -705,7 +728,7 @@ test('a window that starts but never picks up the handoff leaves this session ha
   await band.unmount()
 })
 
-test('a draft typed while waiting for a window that never joined is never cleared away', FULL, async ($, on) => {
+test('a draft typed while waiting for a window that never joined is never cleared away', WINDOWED, async ($, on) => {
   on('process.run', () => WINDOW_OK)
   const { w, band } = await atTheMark($, on, namedFiles())
   await w.clock.advance(5000)
@@ -717,7 +740,7 @@ test('a draft typed while waiting for a window that never joined is never cleare
   await band.unmount()
 })
 
-test('when Windows Terminal does not start, the handoff at the mark clears as before and leaves no join behind', FULL, async ($, on) => {
+test('when Windows Terminal does not start, the handoff at the mark clears as before and leaves no join behind', WINDOWED, async ($, on) => {
   on('process.run', () => ({ value: { ...WINDOW_OK.value, exitCode: 1 } }))
   const { w, band } = await atTheMark($, on, namedFiles())
   await w.clock.advance(5000)
@@ -829,7 +852,7 @@ test('with no Stop record at all the handoff at the mark goes ahead as before', 
   await band.unmount()
 })
 
-test('a turn that starts here after the handoff to a new window adds a line to the handed off card saying the work does not reach it', FULL, async ($, on) => {
+test('a turn that starts here after the handoff to a new window adds a line to the handed off card saying the work does not reach it', WINDOWED, async ($, on) => {
   const runs: string[][] = []
   const seen = joiningWindow(on, runs)
   const { w, band } = await atTheMark($, on, namedFiles())
@@ -887,7 +910,7 @@ test('a joined window with no open task fills the handoff and sends nothing; a r
   expect(saved(w).sessions).toEqual(['s1', 's2'])
 })
 
-test('the new window opens in the folder the session started in, not where its cwd has moved to', FULL, async ($, on) => {
+test('the new window opens in the folder the session started in, not where its cwd has moved to', WINDOWED, async ($, on) => {
   const runs: string[][] = []
   const seen = joiningWindow(on, runs)
   const { w } = await atTheMark($, on, namedFiles())
@@ -907,7 +930,7 @@ test('a new chain keeps the folder its first session started in', async ($, on) 
   expect(saved(w).root).toBe('C:/work/proj')
 })
 
-test('the new window opens in the chain folder even when this session started in a subfolder of it', FULL, async ($, on) => {
+test('the new window opens in the chain folder even when this session started in a subfolder of it', WINDOWED, async ($, on) => {
   const runs: string[][] = []
   const seen = joiningWindow(on, runs)
   const { w } = await atTheMark($, on, autoFiles({ ...seeded(), names: NAMES, root: 'C:/work/proj' }))

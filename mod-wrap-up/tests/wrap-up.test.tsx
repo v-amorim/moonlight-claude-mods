@@ -331,7 +331,7 @@ test('Handoff shows both names; Go renames this session, clears, then renames th
   await band.unmount()
 })
 
-test('with Windows Terminal, Go opens the next session in a new window with the handoff to fill, and never clears this one', { options: { icons: 'safe' } }, async ($, on) => {
+test('with Windows Terminal, Go opens the next session in a new window with the handoff to fill, and never clears this one', { options: { icons: 'safe', new_window: true } }, async ($, on) => {
   const w = world(on, answered, undefined, SESSION, NAMED, false, 0, { USERPROFILE: 'C:/home' })
   const runs: string[][] = []
   const writes = new Map<string, string>()
@@ -433,6 +433,51 @@ test('a refused /clear falls back to /clear in the composer and keeps the handof
   await w.clock.advance(400)
   expect(w.filled).toEqual(['/clear', 'Goal: ship it.'])
   await band.unmount()
+})
+
+function flags(on: any) {
+  const set: unknown[] = []
+  on('state.set', (_$: unknown, e: { plugin: string; key: string; value: unknown }) => {
+    if (e.plugin === 'mod-wrap-up' && e.key === 'handoff') set.push(e.value)
+    return { value: { isSet: true, version: 1 } }
+  })
+  return set
+}
+
+test('a handoff\'s /clear flags the session it left, so mod-transcript can show that chat', async ($, on) => {
+  const w = world(on, answered, async (_$: unknown, e: { command: string }) => {
+    if (e.command === 'clear') await $.session.end({ reason: 'clear', sessionId: 's1', resume: {} } as never)
+    return { text: '' }
+  })
+  const set = flags(on)
+  const band = await $.ui.mount(BAND())
+  await handOff(band)
+  await w.clock.advance(400)
+
+  expect(set).toEqual([{ from: 's1', at: expect.any(Number) }])
+  await band.unmount()
+})
+
+test('a /clear the person runs while a handoff waits flags it too', async ($, on) => {
+  const w = world(on, answered, () => {
+    throw new Error('unknown command')
+  })
+  const set = flags(on)
+  const band = await $.ui.mount(BAND())
+  await handOff(band)
+  expect(set).toEqual([])
+
+  await $.session.end({ reason: 'clear', sessionId: 's1', resume: {} } as never)
+  await w.clock.advance(400)
+  expect(set).toEqual([{ from: 's1', at: expect.any(Number) }])
+  await band.unmount()
+})
+
+test('a plain /clear with no handoff waiting sets no flag', async ($, on) => {
+  world(on, answered)
+  const set = flags(on)
+  await $.session.end({ reason: 'clear', sessionId: 's1', resume: {} } as never)
+  expect(set).toEqual([])
 })
 
 test('a fill that throws after the clear is a "not filled" card, never an unhandled error', async ($, on) => {
