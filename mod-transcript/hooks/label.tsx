@@ -9,7 +9,7 @@ import text from './text'
 // One run of a label: uncolored parts take the line's own color, dim at rest and `hover` under the pointer.
 export type LabelPart = { text: string; color?: string; bold?: boolean }
 
-export type LabelProps = BarProps & { parts: LabelPart[]; isDim: boolean; hover: string; tip?: { label: string; text: string } }
+export type LabelProps = BarProps & { parts: LabelPart[]; isDim: boolean; hover: string; rest?: string; tip?: { label: string; text: string } }
 
 // A Button label is one plain string, so a colored label is a Client that folds on click.
 const Label: ClientModule<LabelProps, boolean> = (props, surface) => {
@@ -25,7 +25,7 @@ const Label: ClientModule<LabelProps, boolean> = (props, surface) => {
   return (
     <Text wrap="truncate-end">
       {props.parts.map((part, n) => (
-        <Text key={`part-${n}`} color={part.color ?? (isOver ? props.hover : undefined)} bold={part.bold} dimColor={!part.color && props.isDim && !isOver}>
+        <Text key={`part-${n}`} color={part.color ?? (isOver ? props.hover : props.rest)} bold={part.bold} dimColor={!part.color && props.isDim && !isOver}>
           {part.text}
         </Text>
       ))}

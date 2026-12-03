@@ -18,6 +18,9 @@ export default {
   "durationMinutes": "{m}m {s}s",
   "durationHours": "{h}h {m}m",
   "turnTook": "took {time}",
+  "previousChatOne": "previous chat · {n} exchange",
+  "previousChatMany": "previous chat · {n} exchanges",
+  "previousMore": "Show {n} more",
   "thought": "Thought",
   "kindChip": {
     "read": "Read",

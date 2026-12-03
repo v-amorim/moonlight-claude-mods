@@ -144,7 +144,7 @@ export function openSetting($: { ui: { invalidate: (event: 'ui.render') => unkno
 const bare = (glyph: string) => glyph.replace(/[[\]\s]/g, '')
 
 // A pill on the card's tint; its caps sit nested in a Text, which follows the `hover` scope but cannot light it, so only the control starts it.
-const pillOn = ({ Box, Text }: Elements, look: Look, key: string, bg: string, body: unknown, on = THEME.surface1, hover?: string) => {
+export const pillOn = ({ Box, Text }: Elements, look: Look, key: string, bg: string, body: unknown, on = THEME.surface1, hover?: string) => {
   const lit = hover ? { hover: { scope: key, color: hover } } : {}
   const cap = (side: string, glyph: string) => <Text><Text key={`${key}-${side}`} color={bg} backgroundColor={on} {...lit}>{glyph}</Text></Text>
   return (

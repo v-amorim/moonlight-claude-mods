@@ -21,16 +21,16 @@ import { themeRows, type ThemesMessage, type ThemesProps } from './themes'
 import { entryCells, isTipMessage, tipText, type EntryMessage, type EntryProps, type Tip, type TipMessage } from './entry'
 import { cardFill, detectNerd, FOOTER_ROWS, lookFor, paneFooter, section, type IconMode, withMark } from './look'
 import { pillRow, splitRow, tabRow, tipLine } from './pills'
-import { actionReveals, openSetting, settingChoice, settingsBody, type Action, type Previews } from './settings'
+import { actionReveals, openSetting, pillOn, settingChoice, settingsBody, type Action, type Previews } from './settings'
 import style from './style'
 import text from './text'
 import { TOAST_MS, ToastList, toastCards } from './toasts'
 import { announceView, viewing } from './view'
 import { tokenizeLine, type Role } from './shell'
 import { detectWedge, FILLED, OUTLINE, type Wedge } from './wedge'
-import { CAPS, fill, MARK, mix, statusColor, SYNTAX, THEME, WASH } from './theme'
+import { CAPS, fill, MARK, mix, SYNTAX, THEME, WASH } from './theme'
 import { copyChoices, copyText, type CopyChoice } from './clip'
-import { markPieces, paintOf, type Piece } from './mark'
+import { markPieces, paintOf, type Paint, type Piece } from './mark'
 import { proseBlock, type Inline } from './prose'
 import { richBlocks, tableBlock, tableMinWidth, unsupported, type Block, type Table } from './table'
 import { callTime, commandOf, diffStat, elapsed, isPrompt, rowKey, timeOfDay, toolLabel, turnKinds, turnLine, turnThoughts, TurnLog, type Turn } from './turns'
@@ -46,6 +46,24 @@ let fedBytes = 0
 let isPartial = false
 // The session the log belongs to. A /resume or /clear keeps the process and changes the id, so the old log must never draw the new rows.
 let logSession = ''
+// The chat a /clear left, and which session mod-wrap-up's handoff carried over: the card draws only when both name the same one.
+// shown: how many of its last exchanges the card draws, raised by Show more.
+let previous: { session: string; turns: Turn[]; shown: number } | null = null
+let clearedFrom = ''
+let handoffFrom = ''
+const PREVIOUS_SHOWN = 5
+// The card reads the ended chat from its file: the live log holds typed turns without their stored text, and a prompt queued across the /clear draws there first.
+async function readPrevious($: EngineInterface, session: string, path: string) {
+  const read = await readTranscript($, 0, path).catch(() => ({ text: null }))
+  const old = new TurnLog()
+  const lines = completeLines(read.text ?? '').lines
+  for (let at = 0; at < lines.length; at += FEED_SLICE) {
+    for (const line of lines.slice(at, at + FEED_SLICE)) old.feed(line)
+    await $.clock.sleep(0)
+  }
+  previous = old.turns.length ? { session, turns: old.turns, shown: PREVIOUS_SHOWN } : null
+  $.ui.invalidate('ui.render')
+}
 // Until the transcript is read, turns come from the in-memory messages: a row that folds later off screen keeps its height and eats the scroll.
 let guessing: Promise<void> | null = null
 const guess = ($: EngineInterface) => {
@@ -123,26 +141,26 @@ async function toggleSettings($: EngineInterface) {
 const WHOLE_READ_BYTES = 4 * 1024 * 1024
 
 // The text from byte `from` on ('' for none, null when unreadable); past one fs.read, only the first read streams the whole file.
-async function readTranscript($: EngineInterface, from: number): Promise<{ text: string | null; size: number }> {
-  const size = transcript ? ((await $.fs.stat(transcript).catch(() => null))?.size ?? 0) : 0
+async function readTranscript($: EngineInterface, from: number, path = transcript): Promise<{ text: string | null; size: number }> {
+  const size = path ? ((await $.fs.stat(path).catch(() => null))?.size ?? 0) : 0
   if (!size || size <= from) return { text: '', size }
   if (size <= WHOLE_READ_BYTES) {
-    const whole = String(await $.fs.read(transcript).catch(() => ''))
+    const whole = String(await $.fs.read(path).catch(() => ''))
     if (whole) return { text: from ? new TextDecoder().decode(new TextEncoder().encode(whole).subarray(from)) : whole, size }
   }
   if (from > 0) {
     const parts: Uint8Array[] = []
     for (let at = from; at < size; at += CHUNK_BYTES) {
-      const { stdout } = await $.process.run(chunkArgv(transcript, at, Math.min(CHUNK_BYTES, size - at)))
+      const { stdout } = await $.process.run(chunkArgv(path, at, Math.min(CHUNK_BYTES, size - at)))
       parts.push(bytesOf(stdout))
     }
     const bytes = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0))
     parts.reduce((at, part) => (bytes.set(part, at), at + part.length), 0)
     return { text: new TextDecoder().decode(bytes), size }
   }
-  const isWindows = /^[A-Za-z]:|\\/.test(transcript)
+  const isWindows = /^[A-Za-z]:|\\/.test(path)
   // cmd's type rejects forward slashes ("The syntax of the command is incorrect").
-  const argv = isWindows ? ['cmd', '/c', 'type', transcript.replace(/\//g, '\\')] : ['cat', transcript]
+  const argv = isWindows ? ['cmd', '/c', 'type', path.replace(/\//g, '\\')] : ['cat', path]
   let text = ''
   for await (const chunk of $.process.spawn({ argv })) {
     if (chunk.stream === 'stdout') text += chunk.text
@@ -220,7 +238,9 @@ async function readMore($: EngineInterface) {
   await followSession($)
   if (isLoaded && !isPartial) return
   const session = logSession
-  const path = transcript || pathOf(await $.store.get(`transcript:${session}`).catch(() => '')) || (await findTranscript($))
+  const kept = transcript ? '' : pathOf(await $.store.get(`transcript:${session}`).catch(() => ''))
+  const found = transcript || kept ? '' : await findTranscript($)
+  const path = transcript || kept || found
   // A switch while this read waited makes it another session's.
   if (session !== logSession) return
   transcript = path
@@ -455,6 +475,146 @@ function copyPill({ Box, Client }: Bars, turn: Turn) {
 // Claude's bubble opens under the prompt: as the head of a finished turn with tools, else as a bare top edge.
 const opening = (parts: Bars) => edge(parts, 'toggle-bubble-open', { kind: 'top', color: THEME.accent, wedge: wedge.left })
 
+type Previous = Bars & { Button: (props: any) => RenderElement; Link: (props: any) => RenderElement; Markdown: (props: any) => RenderElement; Text: (props: any) => RenderElement }
+
+// Every part of an old reply fades toward the background by the same amount.
+const fadePaint = (fade: number): Paint => ({
+  on: () => false,
+  color: color => mix(color ?? THEME.onSurface, THEME.bg, fade),
+  wash: () => undefined,
+  fill: base => mix(base, THEME.bg, fade),
+  rule: () => mix(THEME.border, THEME.bg, fade),
+})
+const PREVIOUS_FADE = 0.25
+
+// The reply as the live row draws it: the mod's own tables, code, callouts and path pills when it has any, else Claude Code's markdown, dimmed.
+function previousReply(parts: Previous, turn: Turn, key: string, fade: number, width: number) {
+  const { Box, Link, Markdown } = parts
+  const text = (turn.replyText ?? '').trim()
+  const blocks = richBlocks(text, paragraph => hexColors(paragraph, THEME.surface2).length > 0 || (!unsupported(paragraph) && pathTokens(paragraph).some(token => paths.href(token))))
+  const inlineLook: Inline = { colors: new Map(hexColors(text, THEME.surface2).map(color => [color.code.toUpperCase(), color])), nerd: look.nerd, links: { Link, open: token => paths.href(token) }, paint: fadePaint(fade) }
+  const own = blocks.some(block => block.kind !== 'markdown') && blocks.every(block => block.kind !== 'table' || tableMinWidth(block.table, inlineLook) <= width - TABLE_INDENT)
+  return own ? <Box key={`${key}-text`}>{richReply(parts, blocks, inlineLook, false, key, width, true)}</Box> : <Markdown key={`${key}-text`} text={text} dimColor />
+}
+
+// The flip id keeps an old turn's open state apart from the same turn shown live after a /resume.
+const previousId = (turn: Turn) => `previous:${turn.prompt}`
+
+// An old turn's head, a click on it folds or unfolds the turn: the fold glyph, then its tool line with counts and time, or, folded, its reply's first line.
+function previousHead(parts: Previous, turn: Turn, key: string, fade: number, width: number, isFolded: boolean) {
+  const { Box, Client } = parts
+  const glyph = { text: `${isFolded ? look.glyph.collapsed : look.glyph.expanded} ` }
+  let shown: LabelPart[] = [glyph]
+  if (!turn.tools.length) {
+    const first = (turn.replyText ?? '').split('\n').map(line => line.trim()).find(line => line && !line.startsWith('```')) ?? ''
+    const plain = first.startsWith('|') ? first.split('|').map(cell => cell.trim()).filter(Boolean).join(' · ') : first.replace(/^[#>*\-\s]+/, '').replace(/\*\*/g, '')
+    if (isFolded) shown.push({ text: fit(plain, width - cells(glyph.text)) })
+  } else {
+    const added = turn.tools.reduce((sum, call) => sum + call.added, 0)
+    const removed = turn.tools.reduce((sum, call) => sum + call.removed, 0)
+    const took = turn.durationMs !== undefined ? fill(text.turnTook, { time: elapsed(turn.durationMs) }) : ''
+    const tail: LabelPart[] = [
+      ...(added ? [{ text: ` +${added}`, color: mix(THEME.good, THEME.bg, fade) }] : []),
+      ...(removed ? [{ text: ` −${removed}`, color: mix(THEME.alert, THEME.bg, fade) }] : []),
+      ...(took ? [{ text: ` ${took}`, color: mix(THEME.muted, THEME.bg, fade) }] : []),
+    ]
+    shown = [glyph, { text: fit(turnLine(turn), width - cells(glyph.text) - partsWidth(tail)) }, ...tail]
+  }
+  const props: LabelProps = { kind: 'turns', id: previousId(turn), parts: shown, isDim: false, hover: THEME.accent, rest: mix(THEME.onSurface, THEME.bg, fade) }
+  return (
+    <Box key={`${key}-head`} height={1}>
+      <Client key={`${key}-head-label`} module="./label.tsx" width={partsWidth(shown)} height={1} props={props} />
+    </Box>
+  )
+}
+
+// An old turn: the prompt's bubble with its number and time, then Claude's bubble, open or folded to its head line, in dim colours.
+function previousTurn(parts: Previous, turn: Turn, n: number, number: number, width: number, isFolded: boolean) {
+  const { Box, Text } = parts
+  const fade = PREVIOUS_FADE
+  const key = `previous-${n}`
+  const dim = mix(THEME.accent, THEME.bg, fade)
+  const muted = mix(THEME.onSurface, THEME.bg, fade)
+  const outline = mix(THEME.secondary, THEME.bg, fade)
+  const said = turn.said ?? turn.promptText ?? turn.liveText ?? ''
+  const label = fill(text.promptNumber, { n: number })
+  const wash = mix(mix(THEME.accent, THEME.bg, WASH), THEME.bg, fade)
+  const body = mix(THEME.surface3, THEME.bg, fade)
+  return (
+    <Box key={key} flexDirection="column" marginTop={n ? 1 : 0}>
+      <Box key={`${key}-prompt-row`} flexDirection="row" justifyContent="flex-end">
+        <Box key={`${key}-number`} flexDirection="row" flexShrink={0} width={pillWidth(number) + 1} paddingTop={1}>
+          {look.nerd ? <Text color={wash}>{CAPS.left}</Text> : null}
+          <Text color={dim} backgroundColor={wash} bold>{look.nerd ? label : ` ${label} `}</Text>
+          {look.nerd ? <Text color={wash}>{CAPS.right}</Text> : null}
+        </Box>
+        <Box key={`${key}-prompt`} flexDirection="row" flexShrink={1} borderStyle="round" borderColor={outline} paddingX={1}>
+          {turn.at === undefined ? null : look.nerd ? (
+            <Box key={`${key}-time`} flexDirection="row" flexShrink={0} height={1} alignSelf="flex-start">
+              <Text color={body}>{CAPS.left}</Text>
+              <Box key={`${key}-time-body`} height={1} backgroundColor={body}><Text color={mix(THEME.muted, THEME.bg, fade)}>{timeOfDay(turn.at)}</Text></Box>
+              <Text color={body}>{`${CAPS.right} `}</Text>
+            </Box>
+          ) : <Box key={`${key}-time`} flexShrink={0}><Text color={mix(THEME.muted, THEME.bg, fade)}>{`${timeOfDay(turn.at)} `}</Text></Box>}
+          <Box key={`${key}-said`} flexShrink={1}><Text color={muted}>{said}</Text></Box>
+        </Box>
+      </Box>
+      {turn.tools.length || turn.replyText ? (
+        <Box key={`${key}-reply`} flexDirection="column">
+          {edge(parts, `${key}-top`, { kind: 'top', color: dim, wedge: wedge.left })}
+          <Box key={`${key}-sides`} flexDirection="row">
+            {edge(parts, `${key}-left`, { kind: 'side', color: dim })}
+            <Box key={`${key}-body`} flexDirection="column" flexGrow={1} paddingX={1}>
+              {previousHead(parts, turn, key, fade, width, isFolded)}
+              {!isFolded && turn.tools.length ? chipSection(parts, { ...turn, prompt: previousId(turn) }, flips.tools, width, fade, `${key}-toggle`) : null}
+              {!isFolded && turn.replyText ? previousReply(parts, turn, key, fade, width) : null}
+            </Box>
+            {edge(parts, `${key}-right`, { kind: 'side', color: dim })}
+          </Box>
+          {edge(parts, `${key}-bottom`, { kind: 'bottom', color: dim })}
+        </Box>
+      ) : null}
+    </Box>
+  )
+}
+
+// The chat a handoff's /clear left, in a round card with its title over the top border; null unless mod-wrap-up flagged that very clear.
+// The card's border and padding, then the reply bubble's edges and padding.
+const PREVIOUS_INSET = 8
+
+function previousCard(parts: Previous, $: EngineInterface, width: number) {
+  if (!previous || previous.session !== handoffFrom || previous.session !== clearedFrom) return null
+  const shown = previous
+  const { Box, Button, Text } = parts
+  const turns = shown.turns.slice(-shown.shown)
+  // The /clear forgot which paths exist; each one the old replies name turns into a pill once its stat answers.
+  void paths.watch(turns.flatMap(turn => pathTokens(turn.replyText ?? '')), absolute => $.fs.stat(absolute).then(stat => stat.kind), () => $.ui.invalidate('ui.render')).catch(() => {
+    // A failed stat leaves the path as it is drawn.
+  })
+  const hidden = shown.turns.length - turns.length
+  const label = fill(text.previousMore, { n: Math.min(hidden, PREVIOUS_SHOWN) })
+  const more = () => {
+    shown.shown += PREVIOUS_SHOWN
+    $.ui.invalidate('ui.render')
+  }
+  const title = fill(turns.length === 1 ? text.previousChatOne : text.previousChatMany, { n: turns.length })
+  return (
+    <Box key="previous-chat" flexDirection="column" marginBottom={1}>
+      <Box key="previous-chat-card" flexDirection="column" borderStyle="round" borderColor={THEME.border} paddingX={1} paddingTop={1}>
+        {hidden ? (
+          <Box key="previous-more-row" flexDirection="row" marginBottom={1}>
+            {pillOn(parts, look, 'previous-more-pill', THEME.surface3, <Button key="previous-more" label={look.nerd ? label : ` ${label} `} plain hover={{ scope: 'previous-more-pill', color: THEME.lifted, backgroundColor: THEME.accent }} onPress={more} />, THEME.bg, THEME.lifted)}
+          </Box>
+        ) : null}
+        {turns.map((turn, n) => previousTurn(parts, turn, n, hidden + n + 1, width - PREVIOUS_INSET, n < turns.length - 1 !== flips.turns.includes(previousId(turn))))}
+      </Box>
+      <Box key="previous-chat-title" position="absolute" top={0} left={2} height={1} paddingX={1} backgroundColor={THEME.bg}>
+        <Text color={THEME.muted}>{title}</Text>
+      </Box>
+    </Box>
+  )
+}
+
 // The bubble's bottom edge, under the newest output, carries the copy pill near its corner once the turn has ended.
 function closing(parts: Bars, key: string, turn: Turn | undefined) {
   const { Box } = parts
@@ -561,15 +721,15 @@ const justCopied = new Set<string>()
 const COPIED_MS = 1500
 
 // The pill pinned on a code card's top edge, rounded where the font has caps.
-function copyBlock({ Box, Client, Text }: Rows, id: string, code: string) {
+function copyBlock({ Box, Client, Text }: Rows, id: string, code: string, tint = (color: string) => color) {
   codes.set(id, code)
   const isCopied = justCopied.has(id)
-  const props: EntryProps = { id: `${COPY_CODE}${id}`, label: isCopied ? fill(text.copied, { what: text.copyChoice.code }) : text.codeCopy, lead: look.glyph.copy, leadColor: THEME.secondary, isOpen: false, bg: THEME.surface3, idle: isCopied ? THEME.muted : THEME.secondary, nerd: look.nerd, still, tip: { glyph: look.glyph.copy, label: text.tipCodeCopyLabel, text: text.tipCodeCopy } }
+  const props: EntryProps = { id: `${COPY_CODE}${id}`, label: isCopied ? fill(text.copied, { what: text.copyChoice.code }) : text.codeCopy, lead: look.glyph.copy, leadColor: tint(THEME.secondary), isOpen: false, bg: tint(THEME.surface3), idle: tint(isCopied ? THEME.muted : THEME.secondary), nerd: look.nerd, still, tip: { glyph: look.glyph.copy, label: text.tipCodeCopyLabel, text: text.tipCodeCopy } }
   return (
     <Box key={`toggle-copy-code-${id}`} flexDirection="row" flexShrink={0}>
-      {look.nerd ? <Text color={THEME.surface3}>{CAPS.left}</Text> : null}
+      {look.nerd ? <Text color={tint(THEME.surface3)}>{CAPS.left}</Text> : null}
       <Client key={`toggle-copy-code-pill-${id}`} module="./entry.tsx" width={entryCells(props)} height={1} props={props} />
-      {look.nerd ? <Text color={THEME.surface3}>{CAPS.right}</Text> : null}
+      {look.nerd ? <Text color={tint(THEME.surface3)}>{CAPS.right}</Text> : null}
     </Box>
   )
 }
@@ -607,12 +767,13 @@ async function openDiagram($: EngineInterface, id: string, code: string) {
 }
 
 // A reply the mod draws in part: tables, code, headings and callouts in the standard's look, paragraphs with hex pills, the rest as Claude Code's markdown; gutter and margin as markedReply.
-function richReply(parts: Rows & { Markdown: (props: any) => RenderElement }, blocks: Block[], inlineLook: Inline, isFirst: boolean, requestId: string, width: number) {
+// isStill: the previous chat's card, with nothing to click and the gutter dot in the paint's colour.
+function richReply(parts: Rows & { Markdown: (props: any) => RenderElement }, blocks: Block[], inlineLook: Inline, isFirst: boolean, requestId: string, width: number, isStill = false) {
   const { Box, Markdown, Text } = parts
   return (
     <Box key="toggle-tables" flexDirection="row" marginTop={isFirst ? 1 : 0}>
       <Box key="toggle-tables-gutter" width={2} flexShrink={0}>
-        <Text>{isFirst ? MARK.stopOpen : ' '}</Text>
+        <Text color={isStill ? inlineLook.paint?.color(undefined, 'text') : undefined}>{isFirst ? MARK.stopOpen : ' '}</Text>
       </Box>
       <Box key="toggle-tables-body" flexDirection="column" flexGrow={1} flexShrink={1}>
         {blocks.map((block, n) => {
@@ -625,7 +786,7 @@ function richReply(parts: Rows & { Markdown: (props: any) => RenderElement }, bl
               ) : block.kind === 'prose' ? (
                 proseBlock({ Box, Text }, block.text, inlineLook, `toggle-prose-${n}`)
               ) : block.kind === 'code' ? (
-                codeCard({ Box, Text }, block, { isOpen, paint: inlineLook.paint, copy: code => (isMermaid(block.lang) ? <Box key={`toggle-pills-${id}`} flexDirection="row">{diagramBlock(parts, id, code)}{copyBlock(parts, id, code)}</Box> : copyBlock(parts, id, code)), more: (open, hidden, bg) => moreToggle(parts, `code:${id}`, open, hidden, bg) }, width, `toggle-code-${n}`)
+                codeCard({ Box, Text }, block, isStill ? { isOpen, paint: inlineLook.paint, copy: () => null, more: () => null } : { isOpen, paint: inlineLook.paint, copy: code => (isMermaid(block.lang) ? <Box key={`toggle-pills-${id}`} flexDirection="row">{diagramBlock(parts, id, code)}{copyBlock(parts, id, code)}</Box> : copyBlock(parts, id, code)), more: (open, hidden, bg) => moreToggle(parts, `code:${id}`, open, hidden, bg) }, width, `toggle-code-${n}`)
               ) : block.kind === 'heading' ? (
                 headingRow({ Box, Text }, block.text, inlineLook, width, `toggle-heading-${n}`)
               ) : block.kind === 'callout' ? (
@@ -635,7 +796,7 @@ function richReply(parts: Rows & { Markdown: (props: any) => RenderElement }, bl
               ) : block.kind === 'footnotes' ? (
                 footnoteRows({ Box, Text }, block.notes, inlineLook, `toggle-notes-${n}`)
               ) : block.kind === 'details' ? (
-                detailsCard({ Box, Text }, block.body, flips.tools.includes(`details:${id}`), detailsToggle(parts, `details:${id}`, block.summary, flips.tools.includes(`details:${id}`)), inlineLook, width, `toggle-details-${n}`)
+                detailsCard({ Box, Text }, block.body, flips.tools.includes(`details:${id}`), isStill ? <Text color={inlineLook.paint?.color(undefined, 'text')}>{block.summary}</Text> : detailsToggle(parts, `details:${id}`, block.summary, flips.tools.includes(`details:${id}`)), inlineLook, width, `toggle-details-${n}`)
               ) : (
                 tableBlock({ Box, Text }, block.table, inlineLook, `toggle-table-${n}`, width - TABLE_INDENT)
               )}
@@ -696,16 +857,16 @@ const nested = ({ Box, Client }: Bars, key: string, body: unknown, fold: BarProp
 type Rows = Bars & { Text: (props: any) => RenderElement }
 
 // Lines added and removed as one pill on the card; plain colored text where the font has no caps.
-function countsPill({ Box, Text }: Pick<Rows, 'Box' | 'Text'>, key: string, added: number, removed: number) {
+function countsPill({ Box, Text }: Pick<Rows, 'Box' | 'Text'>, key: string, added: number, removed: number, tint = (color: string) => color) {
   if (!added && !removed) return null
-  const parts = [added ? <Text key={`${key}-added`} color={THEME.good}>{`+${added}`}</Text> : null, removed ? <Text key={`${key}-removed`} color={THEME.alert}>{`${added ? ' ' : ''}−${removed}`}</Text> : null]
+  const parts = [added ? <Text key={`${key}-added`} color={tint(THEME.good)}>{`+${added}`}</Text> : null, removed ? <Text key={`${key}-removed`} color={tint(THEME.alert)}>{`${added ? ' ' : ''}−${removed}`}</Text> : null]
   if (!look.nerd) return <Box key={key} flexDirection="row" flexShrink={0} height={1} alignSelf="flex-start">{parts}</Box>
   // One row tall whatever the line's height: a filled body stretched by a taller row painted the row below.
   return (
     <Box key={key} flexDirection="row" flexShrink={0} height={1} alignSelf="flex-start">
-      <Text color={THEME.surface3}>{CAPS.left}</Text>
-      <Box key={`${key}-body`} flexDirection="row" height={1} backgroundColor={THEME.surface3}>{parts}</Box>
-      <Text color={THEME.surface3}>{CAPS.right}</Text>
+      <Text color={tint(THEME.surface3)}>{CAPS.left}</Text>
+      <Box key={`${key}-body`} flexDirection="row" height={1} backgroundColor={tint(THEME.surface3)}>{parts}</Box>
+      <Text color={tint(THEME.surface3)}>{CAPS.right}</Text>
     </Box>
   )
 }
@@ -713,7 +874,7 @@ function countsPill({ Box, Text }: Pick<Rows, 'Box' | 'Text'>, key: string, adde
 const askedCount = (questions: Question[]) => fill(questions.length === 1 ? text.asked.one : text.asked.many, { n: questions.length })
 
 // An answered AskUserQuestion draws as a table of question, answer and note, folded or not: an answer means nothing without its question.
-function answersTable({ Box, Text }: Pick<Rows, 'Box' | 'Text'>, questions: Question[], key: string, room: number) {
+function answersTable({ Box, Text }: Pick<Rows, 'Box' | 'Text'>, questions: Question[], key: string, room: number, paint?: Paint) {
   const hasNotes = questions.some(each => each.note)
   const table: Table = {
     head: [text.askHead.question, text.askHead.answer, ...(hasNotes ? [text.askHead.note] : [])],
@@ -721,7 +882,7 @@ function answersTable({ Box, Text }: Pick<Rows, 'Box' | 'Text'>, questions: Ques
     rows: questions.map(each => [each.question, each.answer ?? text.noAnswer, ...(hasNotes ? [each.note ?? ''] : [])]),
   }
   // The answer is what the person chose, so it carries the weight a reply table gives its first column.
-  return tableBlock({ Box, Text }, table, { colors: new Map(), nerd: look.nerd }, key, room, 1)
+  return tableBlock({ Box, Text }, table, { colors: new Map(), nerd: look.nerd, ...(paint ? { paint } : {}) }, key, room, 1)
 }
 
 function questionTable(parts: Pick<Rows, 'Box' | 'Text'>, questions: Question[], width: number) {
@@ -740,7 +901,7 @@ const REPORT_LINES = 6
 const MORE = 'more:'
 
 // The expand control: the arrow, then a muted label, on the fill it sits on; a click flips `id`.
-function moreToggle({ Client }: Pick<Rows, 'Client'>, id: string, isOpen: boolean, hidden: number, bg: string) {
+function moreToggle({ Client }: Pick<Rows, 'Client'>, id: string, isOpen: boolean, hidden: number, bg: string, tint = (color: string) => color) {
   const label = isOpen ? text.showLess : hidden > 0 ? fill(text.previewMore, { n: hidden }) : text.showAll
   const arrow = isOpen ? look.glyph.less : look.glyph.more
   return (
@@ -749,7 +910,7 @@ function moreToggle({ Client }: Pick<Rows, 'Client'>, id: string, isOpen: boolea
       module="./entry.tsx"
       width={cells(label) + 4}
       height={1}
-      props={{ id: `${MORE}${id}`, label, lead: arrow, leadColor: THEME.accent, isOpen: false, bg, idle: THEME.muted, nerd: look.nerd, still, tip: { glyph: arrow, label, text: isOpen ? text.tipShowLess : text.tipShowAll } } satisfies EntryProps}
+      props={{ id: `${MORE}${id}`, label, lead: arrow, leadColor: tint(THEME.accent), isOpen: false, bg, idle: tint(THEME.muted), nerd: look.nerd, still, tip: { glyph: arrow, label, text: isOpen ? text.tipShowLess : text.tipShowAll } } satisfies EntryProps}
     />
   )
 }
@@ -890,7 +1051,10 @@ async function pickChip($: EngineInterface, turnId: string, kind: string) {
 
 // An open turn's work under its head: a line of kind chips (Thought first, then each kind in order of first use) and, under the picked one, its calls or its thinking.
 // A click on a call's line opens or closes it: its own row then shows under the list, in the turn's order.
-function chipSection({ Box, Client, Link, Text }: Rows & { Link: (props: any) => RenderElement }, turn: Turn, openTools: string[], width: number) {
+// fade moves every colour toward the background, for the previous chat's card.
+function chipSection({ Box, Client, Link, Text }: Rows & { Link: (props: any) => RenderElement }, turn: Turn, openTools: string[], width: number, fade = 0, base = 'toggle') {
+  const faded = (color: string) => (fade ? mix(color, THEME.bg, fade) : color)
+  const paint = fade ? fadePaint(fade) : undefined
   // Claude Code's drawing reaches a mod sealed, so the thinking comes from the session's messages, without its time.
   const thoughts = turnThoughts(turn)
   const kinds = turnKinds(turn)
@@ -900,11 +1064,11 @@ function chipSection({ Box, Client, Link, Text }: Rows & { Link: (props: any) =>
     ...kinds.map(group => ({ kind: group.kind, mark: look.glyph.mark[group.kind] as string, label: text.kindChip[group.kind], count: group.calls.length, added: group.added, removed: group.removed, isOpen: isOpen(group.kind) })),
   ]
   const picked = chips.find(chip => chip.isOpen)
-  const bar = picked ? style.colors.kinds[picked.kind].hue : THEME.border
+  const bar = faded(picked ? style.colors.kinds[picked.kind].hue : THEME.border)
   const line = (key: string, body: unknown, time = '') => (
     <Box key={key} flexDirection="row">
       <Box key={`${key}-line`} flexDirection="row" columnGap={1} flexGrow={1} flexShrink={1}>{body}</Box>
-      {showTimes && time ? timePill({ Box, Text }, `${key}-time`, time) : null}
+      {showTimes && time ? timePill({ Box, Text }, `${key}-time`, time, faded) : null}
     </Box>
   )
   const thoughtLines = thoughts.filter(Boolean).join('\n\n').split('\n').flatMap(paragraph => wrapWords(paragraph, width - 8))
@@ -917,14 +1081,14 @@ function chipSection({ Box, Client, Link, Text }: Rows & { Link: (props: any) =>
       const id = `call:${call.id}`
       const parts = { Box, Client, Text }
       return (
-        <Box key={`toggle-call-${n}-preview`} flexDirection="column" paddingLeft={3}>
+        <Box key={`${base}-call-${n}-preview`} flexDirection="column" paddingLeft={3}>
           {resultCard(
             { Box, Text },
             result,
-            { isOpen: flips.tools.includes(`code:${id}`), copy: code => copyBlock(parts, id, code), more: (open, hidden, bg) => moreToggle(parts, `code:${id}`, open, hidden, bg), Link, nerd: look.nerd, href, label: fileLabel(result.path, result.line) },
+            { isOpen: flips.tools.includes(`code:${id}`), copy: code => copyBlock(parts, id, code, faded), more: (open, hidden, bg) => moreToggle(parts, `code:${id}`, open, hidden, bg, faded), Link, nerd: look.nerd, href, label: fileLabel(result.path, result.line), ...(paint ? { paint } : {}) },
             // The card sits inside the turn card's edge, the picked bar and its padding, and this preview's own padding.
             width - 8,
-            'toggle-call-card',
+            `${base}-call-card`,
           )}
         </Box>
       )
@@ -932,8 +1096,8 @@ function chipSection({ Box, Client, Link, Text }: Rows & { Link: (props: any) =>
     const questions = call.name === 'AskUserQuestion' && call.asked ? questionsOf(call.input, call.asked) : []
     if (questions.length) {
       return (
-        <Box key={`toggle-call-${n}-preview`} flexDirection="column" paddingLeft={3}>
-          {answersTable({ Box, Text }, questions, `toggle-call-${n}-asked`, width - 8)}
+        <Box key={`${base}-call-${n}-preview`} flexDirection="column" paddingLeft={3}>
+          {answersTable({ Box, Text }, questions, `${base}-call-${n}-asked`, width - 8, paint)}
         </Box>
       )
     }
@@ -951,32 +1115,32 @@ function chipSection({ Box, Client, Link, Text }: Rows & { Link: (props: any) =>
     // A SendMessage's result only says it was sent, so the open call shows the message itself first.
     const sent = call.name === 'SendMessage' ? String(call.input?.message ?? '').split('\n').flatMap(sentLine => wrapWords(sentLine, width - 12)) : []
     return (
-      <Box key={`toggle-call-${n}-preview`} flexDirection="column" paddingLeft={3}>
+      <Box key={`${base}-call-${n}-preview`} flexDirection="column" paddingLeft={3}>
         {command.map((commandLine, at) => (
           <Text key={`command-${at}`}>
-            <Text color={THEME.muted}>{at === 0 ? '$ ' : '  '}</Text>
+            <Text color={faded(THEME.muted)}>{at === 0 ? '$ ' : '  '}</Text>
             {commandParts(commandLine).map((part, index) => (
-              <Text key={`part-${index}`} color={part.color ?? THEME.onSurface} bold={part.bold}>{part.text}</Text>
+              <Text key={`part-${index}`} color={faded(part.color ?? THEME.onSurface)} bold={part.bold}>{part.text}</Text>
             ))}
           </Text>
         ))}
-        {sent.map((sentLine, at) => <Text key={`sent-${at}`} color={THEME.onSurface}>{sentLine || ' '}</Text>)}
-        {shown.length === 0 ?<Text key="none" color={THEME.muted}>{text.previewEmpty}</Text> : null}
+        {sent.map((sentLine, at) => <Text key={`sent-${at}`} color={faded(THEME.onSurface)}>{sentLine || ' '}</Text>)}
+        {shown.length === 0 ?<Text key="none" color={faded(THEME.muted)}>{text.previewEmpty}</Text> : null}
         {shown.map((previewLine, at) => {
-          const background = previewLine.kind === 'add' ? { backgroundColor: THEME.addBg } : previewLine.kind === 'del' ? { backgroundColor: THEME.delBg } : {}
+          const background = previewLine.kind === 'add' ? { backgroundColor: faded(THEME.addBg) } : previewLine.kind === 'del' ? { backgroundColor: faded(THEME.delBg) } : {}
           const parts = colored?.[at]
           const row: TokenPiece[] = parts ? [{ text: parts.lead, color: previewLine.kind === 'out' ? THEME.muted : THEME.onSurface }, ...parts.code] : []
           const body = (
-            <Text key={`line-${at}`} color={previewLine.kind === 'out' ? THEME.muted : THEME.onSurface} wrap={isAll ? 'wrap' : 'truncate-end'} {...background}>
+            <Text key={`line-${at}`} color={faded(previewLine.kind === 'out' ? THEME.muted : THEME.onSurface)} wrap={isAll ? 'wrap' : 'truncate-end'} {...background}>
               {parts
                 ? (isAll ? row : cutPieces(row, width - 10)).map((piece, index) => (
-                    <Text key={`piece-${index}`} color={piece.color} bold={piece.bold} italic={piece.italic} underline={piece.underline}>{piece.text}</Text>
+                    <Text key={`piece-${index}`} color={piece.color && faded(piece.color)} bold={piece.bold} italic={piece.italic} underline={piece.underline}>{piece.text}</Text>
                   ))
                 : (isAll ? lineOf(previewLine) : cut(lineOf(previewLine), width - 10)) || ' '}
             </Text>
           )
           // The control sits on the last preview row, pinned right.
-          return isCut && at === shown.length - 1 ? rowWithMore({ Box }, `more-row-${call.id}`, body, moreToggle({ Client }, moreId, isAll, more, THEME.surface1)) : body
+          return isCut && at === shown.length - 1 ? rowWithMore({ Box }, `more-row-${call.id}`, body, moreToggle({ Client }, moreId, isAll, more, faded(THEME.surface1), faded)) : body
         })}
       </Box>
     )
@@ -988,23 +1152,23 @@ function chipSection({ Box, Client, Link, Text }: Rows & { Link: (props: any) =>
       const shown = questions.length ? [{ text: askedCount(questions) }] : callParts(call, openTools.includes(call.id), width)
       return [
         line(
-          `toggle-call-${n}`,
+          `${base}-call-${n}`,
           [
             // The open call is a selected pill whose ends take the spaces around the label, so lines keep one width; the others stay dim until the pointer lights them.
-            <Box key={`toggle-call-${n}-line`} flexDirection="row" flexShrink={1}>
-              {look.nerd && openTools.includes(call.id) ? <Text color={OPEN_CALL}>{CAPS.left}</Text> : null}
-              <Box key={`toggle-call-${n}-pick`} flexShrink={1} {...(openTools.includes(call.id) ? { backgroundColor: OPEN_CALL } : {})}>
+            <Box key={`${base}-call-${n}-line`} flexDirection="row" flexShrink={1}>
+              {look.nerd && openTools.includes(call.id) ? <Text color={faded(OPEN_CALL)}>{CAPS.left}</Text> : null}
+              <Box key={`${base}-call-${n}-pick`} flexShrink={1} {...(openTools.includes(call.id) ? { backgroundColor: faded(OPEN_CALL) } : {})}>
                 <Client
-                  key={`toggle-call-${n}-colored`}
+                  key={`${base}-call-${n}-colored`}
                   module="./label.tsx"
                   height={1}
                   width={partsWidth(shown)}
-                  props={{ kind: 'tools', id: call.id, parts: shown, isDim: !openTools.includes(call.id), hover: THEME.accent } satisfies LabelProps}
+                  props={{ kind: 'tools', id: call.id, parts: fade ? shown.map(part => (part.color ? { ...part, color: faded(part.color) } : part)) : shown, isDim: !fade && !openTools.includes(call.id), hover: THEME.accent, ...(fade ? { rest: faded(THEME.muted) } : {}) } satisfies LabelProps}
                 />
               </Box>
-              {look.nerd && openTools.includes(call.id) ? <Text color={OPEN_CALL}>{CAPS.right}</Text> : null}
+              {look.nerd && openTools.includes(call.id) ? <Text color={faded(OPEN_CALL)}>{CAPS.right}</Text> : null}
             </Box>,
-            countsPill({ Box, Text }, `toggle-call-${n}-counts`, call.added, call.removed),
+            countsPill({ Box, Text }, `${base}-call-${n}-counts`, call.added, call.removed, faded),
           ],
           time,
         ),
@@ -1016,17 +1180,17 @@ function chipSection({ Box, Client, Link, Text }: Rows & { Link: (props: any) =>
     ? null
     : picked.kind === 'thinking'
       ? thoughtLines.some(Boolean)
-        ? thoughtLines.map((thoughtLine, n) => <Text key={`toggle-thought-${n}`} color={THEME.muted}>{thoughtLine || ' '}</Text>)
-        : <Text key="toggle-thought-none" color={THEME.muted}>{text.thoughtNoText}</Text>
+        ? thoughtLines.map((thoughtLine, n) => <Text key={`${base}-thought-${n}`} color={faded(THEME.muted)}>{thoughtLine || ' '}</Text>)
+        : <Text key={`${base}-thought-none`} color={faded(THEME.muted)}>{text.thoughtNoText}</Text>
       : calls(picked.kind)
   return [
-    <Box key="toggle-chips" height={1}>
-      <Client key="toggle-chips-line" module="./chips.tsx" height={1} props={{ id: turn.prompt, chips, nerd: look.nerd, still } satisfies ChipsProps} />
+    <Box key={`${base}-chips`} height={1}>
+      <Client key={`${base}-chips-line`} module="./chips.tsx" height={1} props={{ id: turn.prompt, chips, nerd: look.nerd, still, ...(fade ? { fade } : {}) } satisfies ChipsProps} />
     </Box>,
     body ? (
-      <Box key="toggle-picked" flexDirection="row">
-        <Box key="toggle-picked-bar" width={1} flexShrink={0} backgroundColor={bar} />
-        <Box key="toggle-picked-body" flexDirection="column" flexGrow={1} paddingLeft={1}>{body}</Box>
+      <Box key={`${base}-picked`} flexDirection="row">
+        <Box key={`${base}-picked-bar`} width={1} flexShrink={0} backgroundColor={bar} />
+        <Box key={`${base}-picked-body`} flexDirection="column" flexGrow={1} paddingLeft={1}>{body}</Box>
       </Box>
     ) : null,
   ]
@@ -1206,14 +1370,14 @@ function loadLook($: EngineInterface) {
 }
 
 // A time as a rounded pill; plain muted text where the font has no caps.
-function timePill({ Box, Text }: { Box: (props: any) => RenderElement; Text: (props: any) => RenderElement }, key: string, time: string) {
-  if (!look.nerd) return <Box key={key} flexShrink={0} height={1} alignSelf="flex-start"><Text color={THEME.muted}>{`${time} `}</Text></Box>
+function timePill({ Box, Text }: { Box: (props: any) => RenderElement; Text: (props: any) => RenderElement }, key: string, time: string, tint = (color: string) => color) {
+  if (!look.nerd) return <Box key={key} flexShrink={0} height={1} alignSelf="flex-start"><Text color={tint(THEME.muted)}>{`${time} `}</Text></Box>
   // One row tall whatever the line's height: a filled body stretched by a taller row painted the row below.
   return (
     <Box key={key} flexDirection="row" flexShrink={0} height={1} alignSelf="flex-start">
-      <Text color={THEME.surface3}>{CAPS.left}</Text>
-      <Box key={`${key}-body`} height={1} backgroundColor={THEME.surface3}><Text color={THEME.muted}>{time}</Text></Box>
-      <Text color={THEME.surface3}>{`${CAPS.right} `}</Text>
+      <Text color={tint(THEME.surface3)}>{CAPS.left}</Text>
+      <Box key={`${key}-body`} height={1} backgroundColor={tint(THEME.surface3)}><Text color={tint(THEME.muted)}>{time}</Text></Box>
+      <Text color={tint(THEME.surface3)}>{`${CAPS.right} `}</Text>
     </Box>
   )
 }
@@ -1399,6 +1563,10 @@ export const register: Register = (on, options) => {
       setFlips($, e.key, e.value)
       return result
     }
+    if (e.plugin === 'mod-wrap-up' && e.key === 'handoff') {
+      handoffFrom = String((e.value as { from?: unknown } | null)?.from ?? '')
+      $.ui.invalidate('ui.render')
+    }
     if (e.key === 'pane' && e.plugin !== 'mod-transcript' && e.value === true) {
       $.clock.after(0, async () => {
         if (!(await isPaneOpen($))) return
@@ -1462,6 +1630,12 @@ export const register: Register = (on, options) => {
   // A /resume or /clear ends this session; what its bridge file still holds is delivered, and the next row asks for the id at once.
   on('session.end', async ($, e, next) => {
     sessionCheckedAt = 0
+    clearedFrom = e.reason === 'clear' ? e.sessionId : ''
+    previous = null
+    if (clearedFrom) {
+      const path = (e.sessionId === logSession && transcript) || pathOf(await $.store.get(`transcript:${e.sessionId}`).catch(() => ''))
+      if (path) void readPrevious($, e.sessionId, path)
+    }
     paths.clear()
     rootsLoad = null
     await endBridge($, e.sessionId)
@@ -1536,7 +1710,7 @@ export const register: Register = (on, options) => {
     }
     const turn = log.turnAt(e.requestId)
     seen.set(`UserMessage ${e.requestId}`, Boolean(turn))
-    const { Box, Client, Link, Text } = $.ui.resolve(e)
+    const { Box, Button, Client, Link, Markdown, Text } = $.ui.resolve(e)
     // Read before next(e) draws, since a row drawn meanwhile can renumber the prompts.
     const n = showNumbers && turn ? log.numberOf(turn) : undefined
     const prompt = await next(e)
@@ -1569,7 +1743,13 @@ export const register: Register = (on, options) => {
       </Box>
     )
     if (!turn) return row
-    if (!hasHead(turn)) return <Box key="toggle-prompt" flexDirection="column" flexGrow={1}>{row}{opening({ Box, Client })}</Box>
+    // An open old turn's calls draw file cards, which need the theme and the session's folders.
+    if (turn === log.turns[0] && previous) {
+      ensureTheme($)
+      await loadRoots($)
+    }
+    const above = turn === log.turns[0] ? previousCard({ Box, Button, Client, Link, Markdown, Text }, $, widthOf(e)) : null
+    if (!hasHead(turn)) return <Box key="toggle-prompt" flexDirection="column" flexGrow={1}>{above}{row}{opening({ Box, Client })}</Box>
 
     const isOpen = isTurnOpen(flips.turns, turn)
     // The head: what the turn did, then its line counts and how long it took, each a pill.
@@ -1595,6 +1775,7 @@ export const register: Register = (on, options) => {
     const isClosed = !turn.reply && (foldTools || !isOpen)
     return (
       <Box key="toggle-prompt" flexDirection="column" flexGrow={1}>
+        {above}
         {row}
         {frame({ Box, Client }, 'toggle-head-frame', slice({ Box, Client }, 'toggle-head', isOpen ? THEME.accent : THEME.border, [head, kinds], { kind: 'turns', id: turn.prompt }), true, isClosed, false, turn)}
       </Box>

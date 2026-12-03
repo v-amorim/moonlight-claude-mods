@@ -2,6 +2,7 @@
 // Tests that each session draws its own turns across /resume, /clear, fork, rewritten files and large transcripts.
 import { expect, mock, test } from 'claude-code/testing'
 
+import { mix, THEME } from '../hooks/theme'
 import { TurnLog } from '../hooks/turns'
 import { reading, sessionStarted } from './bridge-feed'
 
@@ -57,8 +58,8 @@ const base64 = (bytes: Uint8Array) => {
 }
 const byteLength = (text: string) => new TextEncoder().encode(text).length
 
-// held: a read of that path waits until the promise settles.
-type World = { files: Record<string, string>; store: Map<string, unknown>; session: string; readFails?: boolean; storeFails?: boolean; now?: number; spawned?: string[][]; configDir?: string; held?: { path: string; until: Promise<void> } }
+// held: a read of that path waits until the promise settles. state: plugin state that keeps each write, for a test that reads one back.
+type World = { files: Record<string, string>; store: Map<string, unknown>; session: string; readFails?: boolean; storeFails?: boolean; now?: number; spawned?: string[][]; configDir?: string; held?: { path: string; until: Promise<void> }; state?: Map<string, { value: unknown; version: number }> }
 
 // One process that can switch sessions; files and the store are shared, as two windows share them.
 function world($: any, on: any, init: Partial<World> = {}) {
@@ -111,6 +112,15 @@ function world($: any, on: any, init: Partial<World> = {}) {
   on('ui.panes', () => ({ value: [] }))
   on('turn.complete', () => ({ text: '' }))
   on('session.end', (_$: unknown, e: { sessionId: string }) => ({ sessionId: e.sessionId }))
+  const state = w.state
+  if (state) {
+    on('state.get', (_$: unknown, e: any) => ({ value: state.get(`${e.plugin}.${e.key}`) ?? { value: undefined, version: 0 } }))
+    on('state.set', (_$: unknown, e: any) => {
+      const version = (state.get(`${e.plugin}.${e.key}`)?.version ?? 0) + 1
+      state.set(`${e.plugin}.${e.key}`, { value: e.value, version })
+      return { value: { isSet: true, version } }
+    })
+  } else on('state.set', () => ({ value: { isSet: true, version: 1 } }))
   on('ui.render', ($$: any, e: any) => {
     const { Text } = $$.ui.resolve(e)
     return <Text>{`base ${e.component}`}</Text>
@@ -119,15 +129,15 @@ function world($: any, on: any, init: Partial<World> = {}) {
   // A row drawn again replaces its earlier instance, as a redraw does.
   const mounted = new Map<string, any>()
   // A /resume or /clear replaces the whole message list, so the old session's rows unmount.
-  const switchTo = async (session: string, isEnded = true) => {
+  const switchTo = async (session: string, isEnded = true, reason = 'resume') => {
     if (session === w.session) return
-    if (isEnded) await $.session.end({ reason: 'resume', sessionId: w.session, resume: {} } as never)
+    if (isEnded) await $.session.end({ reason, sessionId: w.session, resume: {} } as never)
     for (const ui of mounted.values()) await ui.unmount()
     mounted.clear()
     w.session = session
   }
   const start = async (session: string, path: string, source: string) => {
-    await switchTo(session)
+    await switchTo(session, true, source === 'clear' ? 'clear' : 'resume')
     await sessionStarted($, clock, session, path, source)
   }
   const mount = async (component: string, requestId: string, props: object) => {
@@ -219,6 +229,274 @@ test('/clear starts an empty log: the first prompt is #1 and no old turn folds u
   // A tool row of the new session joins its turn and draws live, not under an A head.
   const tool = await mount('ToolUse', 'toolu_c', { tool_use_id: 'toolu_c', tool: 'Bash', input: { command: 'ls' }, isRunning: false, isErrored: false, isInterrupted: false, output: {} })
   expect(await tool.find({ key: 'bash-row' })).toBeDefined()
+})
+
+// A stand-in mod-wrap-up writes its own handoff flag, since a test's $ cannot write another plugin's state.
+const WRAP_UP = {
+  plugins: [{
+    name: 'mod-wrap-up',
+    register: (on: any) => {
+      on('command.run', { command: 'handoff-flag' }, async ($: any, e: { args: string }) => {
+        await $.state.set({ plugin: 'mod-wrap-up', key: 'handoff' }, { from: e.args, at: 1 })
+        return { text: '' }
+      })
+    },
+  }],
+}
+const handoff = async ($: any, from: string) => {
+  await $.command.run({ command: 'handoff-flag', args: from })
+}
+const drawnText = async (ui: any) => JSON.stringify(await ui.drawn({}))
+
+test('after a handoff\'s /clear, the chat it left draws dimmed in a card above the first new prompt', WRAP_UP, async ($, on) => {
+  const { start, prompt } = world($, on)
+  await start('a', '/t/a.jsonl', 'startup')
+  await handoff($,'a')
+  await start('c', '/t/c.jsonl', 'clear')
+  const first = await prompt(301, 'gamma one')
+
+  expect(await first.find({ type: 'Text', text: 'previous chat · 2 exchanges' })).toBeDefined()
+  const drawn = await drawnText(first)
+  for (const said of ['alpha one', 'A one.', 'alpha two', '1 tool · Edit', 'A two.']) expect(drawn).toContain(said)
+  // The test host draws the new prompt's own text as its placeholder, so its row stands for it.
+  expect(drawn.indexOf('A two.')).toBeLessThan(drawn.indexOf('toggle-prompt-row'))
+  // Only the first prompt carries it.
+  expect(await drawnText(await prompt(302, 'gamma two'))).not.toContain('previous chat')
+})
+
+test('the flag may land after the new session started; the card still draws', WRAP_UP, async ($, on) => {
+  const { start, prompt } = world($, on)
+  await start('a', '/t/a.jsonl', 'startup')
+  await start('c', '/t/c.jsonl', 'clear')
+  await handoff($,'a')
+  expect(await drawnText(await prompt(301, 'gamma one'))).toContain('previous chat · 2 exchanges')
+})
+
+test('a prompt drawn after the /clear but before the new id is known never joins the previous chat', WRAP_UP, async ($, on) => {
+  const { w, clock, start, prompt } = world($, on)
+  await start('a', '/t/a.jsonl', 'startup')
+  await handoff($, 'a')
+  await $.session.end({ reason: 'clear', sessionId: 'a', resume: {} } as never)
+  await prompt(301, 'gamma one')
+  w.session = 'c'
+  await sessionStarted($, clock, 'c', '/t/c.jsonl', 'clear')
+  const drawn = await drawnText(await prompt(301, 'gamma one'))
+  expect(drawn).toContain('previous chat · 2 exchanges')
+  expect(drawn).not.toContain('gamma one')
+})
+
+test('a prompt queued across the /clear draws in the old session before session.end, yet never joins the previous chat', WRAP_UP, async ($, on) => {
+  const { w, clock, start, prompt } = world($, on)
+  await start('a', '/t/a.jsonl', 'startup')
+  await handoff($, 'a')
+  // Claude Code draws the queued prompt under a short-lived id while the old session still holds the screen.
+  await prompt(299, 'gamma one')
+  await $.session.end({ reason: 'clear', sessionId: 'a', resume: {} } as never)
+  w.session = 'c'
+  await sessionStarted($, clock, 'c', '/t/c.jsonl', 'clear')
+  const drawn = await drawnText(await prompt(301, 'gamma one'))
+  expect(drawn).toContain('previous chat · 2 exchanges')
+  expect(drawn).not.toContain('gamma one')
+})
+
+test('a hop that began empty and was typed live still shows its chat after the next handoff', WRAP_UP, async ($, on) => {
+  const { w, clock, start, prompt } = world($, on, { files: { '/t/a.jsonl': A, '/t/c.jsonl': '' } })
+  await start('a', '/t/a.jsonl', 'startup')
+  await start('c', '/t/c.jsonl', 'clear')
+  await clock.settle()
+  await prompt(301, 'gamma one')
+  // The file holds the turn once it ends, yet a loaded log never reads it again.
+  w.files['/t/c.jsonl'] = file([asked(301, 'gamma one', null), said(302, [{ type: 'text', text: 'C one.' }]), took(303)])
+  await $.turn.complete({ turnId: 't1', answer: '', durationMs: 1, isAborted: false } as never)
+  await handoff($, 'c')
+  await start('d', '/t/d.jsonl', 'clear')
+  await clock.settle()
+  const drawn = await drawnText(await prompt(401, 'delta one'))
+  expect(drawn).toContain('previous chat · 1 exchange')
+  expect(drawn).toContain('C one.')
+})
+
+test('the card draws the bare words of a plugin\'s prompt, not the frame the file adds for the model', WRAP_UP, async ($, on) => {
+  const origin = { kind: 'plugin', name: 'mod-wrap-up' }
+  const p = file([row(501, 'user', { message: { role: 'user', content: 'The mod-wrap-up plugin sent a message:\npapa one' }, origin, pluginPrompt: { name: 'mod-wrap-up', text: 'papa one' } }, null), said(502, [{ type: 'text', text: 'P one.' }]), took(503)])
+  const { clock, start, prompt } = world($, on, { files: { '/t/p.jsonl': p } })
+  await start('p', '/t/p.jsonl', 'startup')
+  await handoff($, 'p')
+  await start('c', '/t/c.jsonl', 'clear')
+  await clock.settle()
+  const drawn = await drawnText(await prompt(301, 'gamma one'))
+  expect(drawn).toContain('"papa one"')
+  expect(drawn).not.toContain('plugin sent a message')
+})
+
+test('a plugin\'s handoff prompt drawn first under a temporary id stays #1 and keeps the card once its stored row lands', WRAP_UP, async ($, on) => {
+  const origin = { kind: 'plugin', name: 'mod-wrap-up' }
+  // The /rename that follows the clear is in the file before the prompt draws, so the new log is already read.
+  const renamed = file([row(300, 'system', { subtype: 'local_command', content: '/rename demo #2' }, null)])
+  const { w, clock, start, mount } = world($, on, { files: { '/t/a.jsonl': A, '/t/c.jsonl': renamed } })
+  await start('a', '/t/a.jsonl', 'startup')
+  await handoff($, 'a')
+  await start('c', '/t/c.jsonl', 'clear')
+  await clock.settle()
+  await mount('UserMessage', 'temp-plugin-row', { text: 'papa one', origin, isExpanded: false })
+  w.files['/t/c.jsonl'] = renamed + file([row(301, 'user', { message: { role: 'user', content: 'The mod-wrap-up plugin sent a message:\npapa one' }, origin, pluginPrompt: { name: 'mod-wrap-up', text: 'papa one' } }, null), said(302, [{ type: 'text', text: 'P one.' }]), took(303)])
+  await $.turn.complete({ turnId: 't1', answer: '', durationMs: 1, isAborted: false } as never)
+  await clock.settle()
+  const stored = await mount('UserMessage', ID(301), { text: 'papa one', origin, isExpanded: false })
+  expect(await numberOf(stored)).toBe('1')
+  expect(await drawnText(stored)).toContain('previous chat · 2 exchanges')
+})
+
+test('a /clear with no handoff, or a flag for another session, draws no previous chat', WRAP_UP, async ($, on) => {
+  const { start, prompt } = world($, on)
+  await start('a', '/t/a.jsonl', 'startup')
+  await start('c', '/t/c.jsonl', 'clear')
+  expect(await drawnText(await prompt(301, 'gamma one'))).not.toContain('previous chat')
+
+  await handoff($,'b')
+  expect(await drawnText(await prompt(301, 'gamma one'))).not.toContain('previous chat')
+})
+
+test('a /resume after the handoff shows each session on its own, with no previous chat card', WRAP_UP, async ($, on) => {
+  const { start, prompt } = world($, on)
+  await start('a', '/t/a.jsonl', 'startup')
+  await handoff($,'a')
+  await start('b', '/t/b.jsonl', 'resume')
+  expect(await drawnText(await prompt(201, 'beta one'))).not.toContain('previous chat')
+})
+
+test('an old reply with a table draws the mod\'s own table in the card, and a turn with no reply draws too', WRAP_UP, async ($, on) => {
+  const table = '| Step | Status |\n| --- | --- |\n| build | PASS |'
+  const t = file([asked(501, 'tango one'), asked(502, 'tango two', ID(501)), said(503, [{ type: 'text', text: table }])])
+  const { start, prompt } = world($, on, { files: { '/t/t.jsonl': t } })
+  await start('t', '/t/t.jsonl', 'startup')
+  await handoff($, 't')
+  await start('c', '/t/c.jsonl', 'clear')
+  const first = await prompt(301, 'gamma one')
+  expect(await first.find({ key: 'toggle-table-0' })).toBeDefined()
+  expect(await first.find({ type: 'Markdown', text: table })).toBeUndefined()
+})
+
+// A click on an old turn's head line, which posts the fold the hooks module answers.
+const clickHead = (ui: any, n: number) => ui.pointer({ in: `previous-${n}-head-label`, type: 'down', button: 'left', x: 1, y: 0 })
+
+test('only the newest old exchange stays open; an older one folds to its reply\'s first line, and a click on any head folds or unfolds it', WRAP_UP, async ($, on) => {
+  const t = file([asked(501, 'tango one'), said(502, [{ type: 'text', text: '| Step | Status |\n| --- | --- |\n| build | PASS |\n\nAll green.' }]), took(503), asked(504, 'tango two', ID(503)), said(505, [{ type: 'text', text: 'First line.\n\nSecond line.' }]), took(506)])
+  // The folds are kept in plugin state, so it must hold each click for the next one to build on.
+  const { start, prompt } = world($, on, { files: { '/t/t.jsonl': t }, state: new Map() })
+  await start('t', '/t/t.jsonl', 'startup')
+  await handoff($, 't')
+  await start('c', '/t/c.jsonl', 'clear')
+  const first = await prompt(301, 'gamma one')
+  let drawn = await drawnText(first)
+  expect(drawn).toContain('Step · Status')
+  expect(drawn).not.toContain('All green.')
+  expect(drawn).toContain('Second line.')
+
+  await clickHead(first, 0)
+  await clickHead(first, 1)
+  drawn = await drawnText(first)
+  expect(drawn).toContain('All green.')
+  expect(drawn).not.toContain('Second line.')
+  expect(drawn).toContain('First line.')
+
+  await clickHead(first, 1)
+  expect(await drawnText(first)).toContain('Second line.')
+})
+
+test('an open old exchange lists its calls as live turns do: a chip opens its calls, and a click on a call shows its output', WRAP_UP, async ($, on) => {
+  const content = ['out 0', 'out 1'].join('\n')
+  const t = file([
+    asked(501, 'tango one'),
+    said(502, [{ type: 'tool_use', id: 'toolu_w', name: 'Write', input: { file_path: '/repo/a.txt', content } }]),
+    row(503, 'user', { message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_w', content: 'ok' }] }, toolUseResult: {} }),
+    said(504, [{ type: 'text', text: 'Done.' }]),
+    took(505),
+  ])
+  const { start, prompt } = world($, on, { files: { '/t/t.jsonl': t }, state: new Map() })
+  await start('t', '/t/t.jsonl', 'startup')
+  await handoff($, 't')
+  await start('c', '/t/c.jsonl', 'clear')
+  const first = await prompt(301, 'gamma one')
+  expect(await first.find({ key: 'previous-0-toggle-chips-line' })).toBeDefined()
+
+  await first.pointer({ in: 'previous-0-toggle-chips-line', type: 'down', button: 'left', x: 1, y: 0 })
+  expect(await first.find({ key: 'previous-0-toggle-call-0-colored' })).toBeDefined()
+  await first.pointer({ in: 'previous-0-toggle-call-0-colored', type: 'down', button: 'left', x: 1, y: 0 })
+  expect(await drawnText(first)).toContain('out 1')
+
+  await clickHead(first, 0)
+  expect(await first.find({ key: 'previous-0-toggle-chips-line' })).toBeUndefined()
+})
+
+test('an old exchange draws its chips and an open file card faded, like the rest of the card', WRAP_UP, async ($, on) => {
+  const content = ['out 0', 'out 1'].join('\n')
+  const t = file([
+    asked(501, 'tango one'),
+    said(502, [{ type: 'tool_use', id: 'toolu_w', name: 'Write', input: { file_path: '/repo/a.txt', content } }]),
+    row(503, 'user', { message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_w', content: 'ok' }] }, toolUseResult: { type: 'create', filePath: '/repo/a.txt', content } }),
+    said(504, [{ type: 'text', text: 'Done.' }]),
+    took(505),
+  ])
+  const { start, prompt } = world($, on, { files: { '/t/t.jsonl': t }, state: new Map() })
+  await start('t', '/t/t.jsonl', 'startup')
+  await handoff($, 't')
+  await start('c', '/t/c.jsonl', 'clear')
+  const first = await prompt(301, 'gamma one')
+  expect((await first.find({ type: 'Client', key: 'previous-0-toggle-chips-line' }))?.props.props.fade).toBe(0.25)
+
+  await first.pointer({ in: 'previous-0-toggle-chips-line', type: 'down', button: 'left', x: 1, y: 0 })
+  await first.pointer({ in: 'previous-0-toggle-call-0-colored', type: 'down', button: 'left', x: 1, y: 0 })
+  expect((await first.find({ type: 'Text', text: /^╰─/ }))?.props.color).toBe(mix(THEME.border, THEME.bg, 0.25))
+  expect((await first.find({ key: 'previous-0-toggle-call-card-row-0-0-in' }))?.props.backgroundColor).toBe(mix(mix(THEME.surface1, THEME.good, 0.16), THEME.bg, 0.25))
+})
+
+// Claude Code refuses a whole row whose tree holds two Clients under one key, and draws it plain.
+const clientKeys = (node: any): string[] => {
+  if (!node || typeof node !== 'object') return []
+  const own = node.type === 'Client' ? [String(node.key ?? node.props?.key)] : []
+  return [...own, ...Object.values(node).flatMap(clientKeys)]
+}
+
+test('two open old exchanges with tools draw their chips under keys of their own', WRAP_UP, async ($, on) => {
+  const tool = (at: number, id: string) => [
+    said(at, [{ type: 'tool_use', id, name: 'Write', input: { file_path: `/repo/${id}.txt`, content: 'x' } }]),
+    row(at + 1, 'user', { message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] }, toolUseResult: {} }),
+  ]
+  const t = file([asked(501, 'tango one'), ...tool(502, 'toolu_a'), said(504, [{ type: 'text', text: 'One.' }]), took(505), asked(506, 'tango two', ID(505)), ...tool(507, 'toolu_b'), said(509, [{ type: 'text', text: 'Two.' }]), took(510)])
+  const { start, prompt } = world($, on, { files: { '/t/t.jsonl': t }, state: new Map() })
+  await start('t', '/t/t.jsonl', 'startup')
+  await handoff($, 't')
+  await start('c', '/t/c.jsonl', 'clear')
+  const first = await prompt(301, 'gamma one')
+  await clickHead(first, 0)
+
+  const keys = clientKeys(await first.drawn({}))
+  expect(keys.filter(key => key.endsWith('chips-line'))).toHaveLength(2)
+  expect(keys.filter((key, at) => keys.indexOf(key) !== at)).toEqual([])
+})
+
+test('a long previous chat shows its last 5 exchanges, and Show more brings the rest', WRAP_UP, async ($, on) => {
+  // Session L: 8 one-line exchanges, three rows each.
+  const long = file(Array.from({ length: 8 }, (_, n) => [asked(401 + 3 * n, `lima ${n + 1}`, n ? ID(400 + 3 * n) : null), said(402 + 3 * n, [{ type: 'text', text: `L ${n + 1}.` }]), took(403 + 3 * n)]).flat())
+  const { start, prompt } = world($, on, { files: { '/t/l.jsonl': long } })
+  await start('l', '/t/l.jsonl', 'startup')
+  await handoff($, 'l')
+  await start('c', '/t/c.jsonl', 'clear')
+  const first = await prompt(301, 'gamma one')
+
+  let drawn = await drawnText(first)
+  expect(drawn).toContain('previous chat · 5 exchanges')
+  expect(drawn).toContain('"lima 4"')
+  expect(drawn).not.toContain('"lima 3"')
+  expect(drawn).toContain('Show 3 more')
+  expect(drawn.indexOf('Show 3 more')).toBeLessThan(drawn.indexOf('"lima 4"'))
+
+  await first.press({ key: 'previous-more' })
+  drawn = await drawnText(first)
+  expect(drawn).toContain('previous chat · 8 exchanges')
+  expect(drawn).toContain('"lima 1"')
+  expect(drawn).not.toContain('Show ')
 })
 
 test('a fork reads its new transcript whole, copied rows included', async ($, on) => {

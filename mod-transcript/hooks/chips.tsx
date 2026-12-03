@@ -6,11 +6,12 @@ import { cells } from './cells'
 import { HOVER_STEPS, HOVER_TICK_MS, hoverMix, postTip, stepToward } from './entry'
 import style from './style'
 import text from './text'
-import { CAPS, THEME } from './theme'
+import { CAPS, mix, THEME } from './theme'
 
 export type Chip = { kind: keyof typeof style.colors.kinds; mark: string; label: string; count: number; added: number; removed: number; isOpen: boolean }
 
-export type ChipsProps = { id: string; chips: Chip[]; nerd: boolean; still: boolean }
+// fade: how far every colour moves toward the background, for the previous chat's card.
+export type ChipsProps = { id: string; chips: Chip[]; nerd: boolean; still: boolean; fade?: number }
 
 export type ChipsMessage = { type: 'chip'; id: string; kind: Chip['kind'] }
 
@@ -96,11 +97,12 @@ const Chips: ClientModule<ChipsProps, State> = (props, surface) => {
   return (
     <Box flexDirection="row" columnGap={1}>
       {chips.map(chip => {
-        const fill = chip.isOpen ? THEME.surface3 : THEME.surface2
-        const { hue } = style.colors.kinds[chip.kind]
+        const faded = (color: string) => (props.fade ? mix(color, THEME.bg, props.fade) : color)
+        const fill = faded(chip.isOpen ? THEME.surface3 : THEME.surface2)
+        const hue = faded(style.colors.kinds[chip.kind].hue)
         // The kind's hue lives only in its mark; the count is the neutral Badge, one step above the chip.
-        const badge = chip.isOpen ? THEME.lifted : THEME.surface3
-        const label = hoverMix(chip.isOpen ? THEME.onSurface : THEME.muted, THEME.accent, state.levels[chip.kind] ?? 0)
+        const badge = faded(chip.isOpen ? THEME.lifted : THEME.surface3)
+        const label = hoverMix(faded(chip.isOpen ? THEME.onSurface : THEME.muted), THEME.accent, state.levels[chip.kind] ?? 0)
         const cap = (side: string, key: string, color: string) => nerd ? <Text key={key} color={color}>{side}</Text> : <Box key={key} backgroundColor={color}><Text> </Text></Box>
         return (
           <Box key={chip.kind} flexDirection="row" flexShrink={0}>
@@ -109,12 +111,12 @@ const Chips: ClientModule<ChipsProps, State> = (props, surface) => {
               <Text color={hue}>{`${chip.mark} `}</Text>
               <Text color={label} bold={chip.isOpen}>{`${chip.label} `}</Text>
               {cap(left, `${chip.kind}-badge-left`, badge)}
-              <Box key={`${chip.kind}-badge`} backgroundColor={badge}><Text color={THEME.muted}>{String(chip.count)}</Text></Box>
+              <Box key={`${chip.kind}-badge`} backgroundColor={badge}><Text color={faded(THEME.muted)}>{String(chip.count)}</Text></Box>
               {cap(right, `${chip.kind}-badge-right`, badge)}
               {stat(chip) ? (
                 <Text key={`${chip.kind}-stat`}>
-                  <Text color={THEME.good}>{chip.added ? ` +${chip.added}` : ''}</Text>
-                  <Text color={THEME.alert}>{chip.removed ? ` −${chip.removed}` : ''}</Text>
+                  <Text color={faded(THEME.good)}>{chip.added ? ` +${chip.added}` : ''}</Text>
+                  <Text color={faded(THEME.alert)}>{chip.removed ? ` −${chip.removed}` : ''}</Text>
                 </Text>
               ) : null}
             </Box>

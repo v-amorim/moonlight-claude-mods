@@ -31,6 +31,8 @@ export type Turn = {
   liveText?: string
   // A skill or prompt command opens the turn: the line Claude Code shows for it, `/execute args`. Claude Code draws that row itself, which no mod can reach, so the turn has no head and its rows stay as they are.
   command?: string
+  // The prompt as the file holds it, which the previous chat card draws once its rows are gone.
+  said?: string
 }
 
 type MessageRow = { role: 'user' | 'assistant'; text: string; toolUses: readonly { tool_use_id: string; tool: string; input: any; result?: unknown; isError?: true }[]; toolResults?: readonly unknown[] }
@@ -200,7 +202,8 @@ export class TurnLog {
       return
     }
     if (row.type === 'user' && !row.isMeta && !row.isCompactSummary && !(Array.isArray(content) && content.some((block: any) => block?.type === 'tool_result'))) {
-      const said = userText(content)
+      // A plugin's prompt is stored framed for the model; its row draws the bare words kept beside the frame.
+      const said = typeof row.pluginPrompt?.text === 'string' ? row.pluginPrompt.text : userText(content)
       // A local command (/clear) stores no promptId; a skill command does, and Claude answers it in a turn.
       const command = typeof row.promptId === 'string' ? commandOf(said) : undefined
       if (command) this.adoptOrStart(row.uuid, command, timeOf(row)).command = command
@@ -450,11 +453,14 @@ export class TurnLog {
     const drawn = this.turns.find(turn => turn.liveText === said.trim())
     if (!drawn) {
       this.start(uuid, at)
-      return this.turns[this.turns.length - 1]!
+      const turn = this.turns[this.turns.length - 1]!
+      turn.said = said.trim()
+      return turn
     }
     this.drawnAs.set(rowKey(drawn.prompt), drawn)
     drawn.prompt = uuid
     drawn.liveText = undefined
+    drawn.said = said.trim()
     this.numbers = undefined
     return drawn
   }

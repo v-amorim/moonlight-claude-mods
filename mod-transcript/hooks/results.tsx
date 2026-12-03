@@ -4,7 +4,8 @@ import type { RenderElement } from 'claude-code'
 import { cells, cut } from './cells'
 import { chunks, CODE_CAP, CORNER, WASH_ADD, WASH_DEL } from './blocks'
 import { chunkPieces, languageForPath, previewPieces, type Piece } from './hilite'
-import { linkPill } from './prose'
+import type { Paint } from './mark'
+import { linkPill, tinted } from './prose'
 import style from './style'
 import text from './text'
 import { MARK, THEME } from './theme'
@@ -82,12 +83,16 @@ export type ResultParts = {
   nerd: boolean
   href: string
   label: string
+  paint?: Paint
 }
 
 const COPY_PILL = 10
 
 export function resultCard({ Box, Text }: Elements, result: FileResult, parts: ResultParts, width: number, key: string) {
-  const dim = style.colors.pills.readout
+  const { paint } = parts
+  const c = (color: string) => tinted(paint, color, 'code')!
+  const fillOf = (base: string) => (paint ? paint.fill(base, 'code') : base)
+  const dim = c(style.colors.pills.readout)
   const { rows } = result
   const isCapped = rows.length > CODE_CAP
   const shown = isCapped && !parts.isOpen ? rows.slice(0, CODE_CAP) : rows
@@ -103,15 +108,15 @@ export function resultCard({ Box, Text }: Elements, result: FileResult, parts: R
   for (const group of byHunk.values()) previewPieces(language, group.map(row => ({ kind: row.kind, text: row.text })), false)?.forEach((each, at) => each && colored.set(group[at]!, each.code))
   const edge = (side: string, body: unknown, id: string) => (
     <Box key={`${key}-${id}`} flexDirection="row">
-      <Text color={THEME.border}>{MARK.rail}</Text>
-      <Box key={`${key}-${id}-in`} width={width - 2} backgroundColor={side} paddingX={1} flexDirection="row">{body}</Box>
-      <Text color={THEME.border}>{MARK.rail}</Text>
+      <Text color={c(THEME.border)}>{MARK.rail}</Text>
+      <Box key={`${key}-${id}-in`} width={width - 2} backgroundColor={fillOf(side)} paddingX={1} flexDirection="row">{body}</Box>
+      <Text color={c(THEME.border)}>{MARK.rail}</Text>
     </Box>
   )
   const lines = shown.flatMap((row, at) => {
     if (row.kind === 'gap') return [edge(THEME.surface1, <Text key={`${key}-gap-${at}`} color={dim}>{style.statuslineMarks.menu.padStart(digits)}</Text>, `row-${at}`)]
     const bg = row.kind === 'add' ? WASH_ADD : row.kind === 'del' ? WASH_DEL : THEME.surface1
-    const mark = row.kind === 'add' ? { char: '+', color: THEME.good } : row.kind === 'del' ? { char: '−', color: THEME.alert } : { char: ' ', color: dim }
+    const mark = row.kind === 'add' ? { char: '+', color: c(THEME.good) } : row.kind === 'del' ? { char: '−', color: c(THEME.alert) } : { char: ' ', color: dim }
     const pieces = colored.get(row)
     const wrapped: (string | Piece[])[] = pieces ? chunkPieces(pieces, room) : chunks(row.text, room)
     return wrapped.map((chunk, part) =>
@@ -120,13 +125,13 @@ export function resultCard({ Box, Text }: Elements, result: FileResult, parts: R
         <Text key={`${key}-text-${at}-${part}`} wrap="truncate-end">
           <Text color={dim}>{part ? ' '.repeat(digits) : String(row.n).padStart(digits)}</Text>
           <Text color={mark.color}>{` ${part ? ' ' : mark.char} `}</Text>
-          <Text color={THEME.border}>{`${MARK.rail} `}</Text>
+          <Text color={c(THEME.border)}>{`${MARK.rail} `}</Text>
           {typeof chunk === 'string' ? (
-            <Text color={THEME.onSurface}>{chunk || ' '}</Text>
+            <Text color={c(THEME.onSurface)}>{chunk || ' '}</Text>
           ) : chunk.length ? (
-            chunk.map((piece, index) => <Text key={`${key}-piece-${at}-${part}-${index}`} color={piece.color} bold={piece.bold} italic={piece.italic} underline={piece.underline}>{piece.text}</Text>)
+            chunk.map((piece, index) => <Text key={`${key}-piece-${at}-${part}-${index}`} color={tinted(paint, piece.color, 'code')} bold={piece.bold} italic={piece.italic} underline={piece.underline}>{piece.text}</Text>)
           ) : (
-            <Text color={THEME.onSurface}> </Text>
+            <Text color={c(THEME.onSurface)}> </Text>
           )}
         </Text>,
         `row-${at}-${part}`,
@@ -142,26 +147,26 @@ export function resultCard({ Box, Text }: Elements, result: FileResult, parts: R
       <Box key={`${key}-top`} flexDirection="row" height={1} width={width}>
         <Box key={`${key}-tag`} flexShrink={0}>
           <Text>
-            <Text color={THEME.border}>{`${CORNER.topLeft}${MARK.rule}`}</Text>
+            <Text color={c(THEME.border)}>{`${CORNER.topLeft}${MARK.rule}`}</Text>
             <Text color={dim}>{` ${tag} `}</Text>
-            <Text color={style.colors.pills.separator}>{`${MARK.sep} `}</Text>
+            <Text color={c(style.colors.pills.separator)}>{`${MARK.sep} `}</Text>
           </Text>
         </Box>
         <Box key={`${key}-file`} flexShrink={0}>
-          {linkPill({ Text }, { Link: parts.Link, open: () => undefined }, parts.href, label, 'path', parts.nerd, `${key}-link`)}
+          {linkPill({ Text }, { Link: parts.Link, open: () => undefined }, parts.href, label, 'path', parts.nerd, `${key}-link`, paint)}
         </Box>
         <Box key={`${key}-run`} flexGrow={1} flexShrink={1} height={1} overflow="hidden">
-          <Text color={THEME.border}>{` ${MARK.rule.repeat(Math.max(1, width))}`}</Text>
+          <Text color={c(THEME.border)}>{` ${MARK.rule.repeat(Math.max(1, width))}`}</Text>
         </Box>
-        <Text color={THEME.border}>{' '}</Text>
+        <Text color={c(THEME.border)}>{' '}</Text>
         <Box key={`${key}-copy`} flexShrink={0}>{parts.copy(result.copy) as never}</Box>
         <Box key={`${key}-corner`} flexShrink={0}>
-          <Text color={THEME.border}>{` ${MARK.rule}${CORNER.topRight}`}</Text>
+          <Text color={c(THEME.border)}>{` ${MARK.rule}${CORNER.topRight}`}</Text>
         </Box>
       </Box>
       {lines}
-      {isCapped ? edge(THEME.surface1, [<Box key={`${key}-gap`} flexGrow={1} />, <Box key={`${key}-more`} flexShrink={0}>{parts.more(parts.isOpen, rows.length - CODE_CAP, THEME.surface1) as never}</Box>], 'more') : null}
-      <Text key={`${key}-bottom`} color={THEME.border}>{bottom}</Text>
+      {isCapped ? edge(THEME.surface1, [<Box key={`${key}-gap`} flexGrow={1} />, <Box key={`${key}-more`} flexShrink={0}>{parts.more(parts.isOpen, rows.length - CODE_CAP, fillOf(THEME.surface1)) as never}</Box>], 'more') : null}
+      <Text key={`${key}-bottom`} color={c(THEME.border)}>{bottom}</Text>
     </Box>
   )
 }
