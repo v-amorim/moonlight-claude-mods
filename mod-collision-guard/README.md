@@ -32,9 +32,9 @@ Automatic.
 
 ## Features
 
-- **Shared log:** Each session records the files it edits in its own small file under ~/.claude/mods-data/mod-collision-guard/sessions, so sessions never write over each other.
-- **Pause:** Before Edit, Write, MultiEdit or NotebookEdit, a question appears when another open session edited that file inside the window.
-- **Four ways out:** Proceed, move to a worktree (Claude calls EnterWorktree and redoes the edit there), cancel, or type an instruction for Claude.
+- **Shared log:** Each session records the files it edits, with its prompt number, in its own small file under ~/.claude/mods-data/mod-collision-guard/sessions, so sessions never write over each other.
+- **Pause:** Before Edit, Write, MultiEdit or NotebookEdit, a card above the prompt holds the call when another open session edited that file inside the window. It names that session (its /rename title, else a short id), its prompt number and when it edited, with the file as a link that opens in VS Code.
+- **Four ways out:** Type 1, 2 or 3 in the empty prompt, or click: Cancel (asks why, Enter alone skips), move to a worktree (Claude calls EnterWorktree and redoes the edit there, offered only inside a git repo), or proceed. If the check itself fails, the same card offers Cancel and Proceed.
 
 ## Settings
 
