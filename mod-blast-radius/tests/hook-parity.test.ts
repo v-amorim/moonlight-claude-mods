@@ -178,8 +178,8 @@ for (const [command, expected] of SPELLINGS) {
 
 // A real session: the folder is ~/.claude, and the rm sits between safe steps with a cd after it.
 test('a compound command with an absolute rm target inside the session folder sends only the rm to the bin', () => {
-  const where: Where = { name: 'Windows', isWindows: true, home: 'C:/Users/Amorim', session: { cwd: 'C:/Users/Amorim/.claude', home: 'C:/Users/Amorim' } }
-  const command = 'mkdir -p C:/Users/Amorim/.claude/scratch/yasb-cards/motion && cd C:/Users/Amorim/.claude/scratch/yasb-cards/motion && rm -rf C:/Users/Amorim/.claude/scratch/yasb-cards/motion/out && cd C:/Users/Amorim/Documents/GitHub/yasb && QT_QPA_PLATFORM=offscreen timeout 300 .venv/Scripts/python.exe render.py 2>&1 | tail -60'
+  const where: Where = { name: 'Windows', isWindows: true, home: 'C:/Users/me', session: { cwd: 'C:/Users/me/.claude', home: 'C:/Users/me' } }
+  const command = 'mkdir -p C:/Users/me/.claude/scratch/demo && cd C:/Users/me/.claude/scratch/demo && rm -rf C:/Users/me/.claude/scratch/demo/out && cd C:/Users/me/work/app && python render.py 2>&1 | tail -60'
   const { outcome, rewritten } = outcomeOf(command, where)
   expect(outcome).toBe('recycled')
   expect(rewritten).toBe(command.replace('rm -rf', "sh '/m/bin/recycle.sh' -rf"))
