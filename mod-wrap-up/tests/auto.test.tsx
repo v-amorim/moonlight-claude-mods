@@ -589,15 +589,16 @@ test('after the clear, an open task submits one continue prompt carrying the han
   await band.unmount()
 })
 
-test('after the clear, a ledger with no open task fills the handoff and submits nothing', FULL, async ($, on) => {
+test('after the clear, a ledger with no open task still sends the handoff, with no continue line, and fills nothing', FULL, async ($, on) => {
   const done = { ...seeded(), tasks: seeded().tasks.map(task => ({ ...task, status: 'done' as const })) }
   const { w, band } = await atTheMark($, on, autoFiles(done))
   await w.clock.advance(5000)
   await w.clock.advance(1000)
   expect(w.clears).toHaveLength(1)
-  expect(w.submittedText).toHaveLength(0)
-  expect(w.filled).toHaveLength(1)
-  expect(w.filled[0]).toContain('HANDOFF-TWO')
+  expect(w.submittedText).toHaveLength(1)
+  expect(w.submittedText[0]).toContain('HANDOFF-TWO')
+  expect(w.submittedText[0]).not.toContain('Continue the open task')
+  expect(w.filled).toEqual([])
   await band.unmount()
 })
 
@@ -618,7 +619,7 @@ test('the handoff at the mark flags the session it cleared when an open task is 
   expect(await flaggedAtTheMark($, on)).toEqual([{ from: 's1', at: expect.any(Number) }])
 })
 
-test('the handoff at the mark flags the session it cleared when the handoff is only filled', FULL, async ($, on) => {
+test('the handoff at the mark flags the session it cleared when no task is open', FULL, async ($, on) => {
   const done = { ...seeded(), tasks: seeded().tasks.map(task => ({ ...task, status: 'done' as const })) }
   expect(await flaggedAtTheMark($, on, done)).toEqual([{ from: 's1', at: expect.any(Number) }])
 })
@@ -682,6 +683,19 @@ function joiningWindow(on: any, runs: string[][]) {
   })
   return seen
 }
+
+test('a new tab from the handoff at the mark sends the handoff even with no open task, with no continue line', WINDOWED, async ($, on) => {
+  const runs: string[][] = []
+  const seen = joiningWindow(on, runs)
+  const { w, band } = await atTheMark($, on, autoFiles({ ...seeded(), names: NAMES, tasks: seeded().tasks.map(task => ({ ...task, status: 'done' as const })) }))
+  seen.world = w
+  await w.clock.advance(5000)
+  await w.clock.advance(1)
+  await w.clock.advance(1000)
+  expect(readJoin(seen.raw)).toMatchObject({ submit: true })
+  expect(readJoin(seen.raw)!.text).not.toContain('Continue the open task')
+  await band.unmount()
+})
 
 test('with Windows Terminal the handoff at the mark opens the next session in a new window and keeps this one, with its automatic handoff stopped', WINDOWED, async ($, on) => {
   const runs: string[][] = []
@@ -894,7 +908,7 @@ test('the window a handoff opened joins the chain, takes its name, continues the
   expect(w.files.get(path)).toBe('')
 })
 
-test('a joined window with no open task fills the handoff and sends nothing; a reload after it starts as usual', async ($, on) => {
+test('a joined window from a manual handoff fills the handoff and sends nothing; a reload after it starts as usual', async ($, on) => {
   const path = `${ROOT}/join-s1-8.json`
   const files = namedFiles()
   files.set(path, JSON.stringify({ chain: 's1', title: '', text: 'FILL-HANDOFF', submit: false, goal: '', link: {} }))

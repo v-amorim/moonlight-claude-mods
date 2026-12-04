@@ -1,6 +1,6 @@
 {
   "name": "mod-wrap-up",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "description": "Wrap up: hand off to a fresh session (summarize, /clear, fill the handoff) or fill a /compact that keeps what you pick",
   "license": "MIT",
   "author": {
@@ -44,7 +44,7 @@
     "auto_compact": {
       "type": "boolean",
       "title": "Auto handoff at the mark",
-      "description": "Clears and hands off at the mark. Once either mark below is reached, a 5 second countdown card appears between turns. Unless you cancel, type a draft or start a turn, the ledger is brought up to date, the chat is cleared and Claude continues the open task from the handoff (with no open task, the handoff is filled into the prompt instead). Background work still running clears this tab, never a new one, and the handoff is sent with a list of it. Meant for sessions with Claude Code's own auto-compact off. Needs Automatic handoff on",
+      "description": "Clears and hands off at the mark. Once either mark below is reached, a 5 second countdown card appears between turns. Unless you cancel, type a draft or start a turn, the ledger is brought up to date, the chat is cleared and the handoff is sent, so Claude carries on from it (and continues the open task, if the ledger has one). Background work still running clears this tab, never a new one, and the handoff is sent with a list of it. Meant for sessions with Claude Code's own auto-compact off. Needs Automatic handoff on",
       "default": false
     },
     "new_window": {

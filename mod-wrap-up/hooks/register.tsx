@@ -809,7 +809,7 @@ async function inflightNow($: EngineInterface): Promise<Inflight> {
   return readInflight(raw, await $.clock.now())
 }
 
-// The countdown ran out: bring the ledger up to date, clear keeping the chain, then continue the open task or fill the handoff.
+// The countdown ran out: bring the ledger up to date, clear keeping the chain, then send the handoff.
 async function handOffAtMark($: EngineInterface, token: number) {
   const isLive = () => countdown?.token === token
   try {
@@ -834,34 +834,31 @@ async function handOffAtMark($: EngineInterface, token: number) {
     // Read before the clear, so this session's own run counts: the session after the clear has a new id.
     const restored = restoreContext(ledger, mdOf(dir), undefined, await unfinishedRuns($, ledger), await $.clock.now())
     const carried = keepsWork ? `${restored}\n\n${fill(text.auto.inflight, { list: inflightLines(work) })}` : restored
-    // A running task's notification starts a turn on its own, so the handoff must already be in the conversation: it is sent, never only filled.
-    const lead = ledger.tasks.some(task => task.status === 'open') ? text.auto.continue : keepsWork ? text.auto.awaitWork : ''
-    const hasOpenTask = lead !== ''
+    // The automatic handoff always sends; only the manual one fills the prompt for review.
+    const isOpen = ledger.tasks.some(task => task.status === 'open')
+    const lead = isOpen ? text.auto.continue : keepsWork ? text.auto.awaitWork : ''
     stopCountdown($)
     const plan = await planOf($, ledger.names, ledger)
     if (plan.old) await rename($, plan.old, text.renameOldFailed)
     const previous = String(await $.session.id().catch(() => ''))
-    if (!keepsWork && (await openNext($, { chain, title: plan.next, text: hasOpenTask ? `${text.window.continue}\n\n${carried}` : carried, submit: hasOpenTask, goal: ledger.goal, link: plan, reopen: false, handedTo: '' }))) {
+    if (!keepsWork && (await openNext($, { chain, title: plan.next, text: isOpen ? `${text.window.continue}\n\n${carried}` : carried, submit: true, goal: ledger.goal, link: plan, reopen: false, handedTo: '' }))) {
       markHandedOff($, plan.next)
       return
     }
     // A wait for a window that never joined can outlast a draft or a new turn, which a clear must not wipe.
     if (working || (await hasDraft($))) return
     carriedAt = await $.clock.now()
-    if (!hasOpenTask) await $.store.set('pending', { text: carried, at: carriedAt })
     try {
       await $.command.run({ command: 'clear' })
     } catch {
       carriedAt = null
-      await $.store.delete('pending')
       $.ui.toast(text.auto.clearFailed)
       return
     }
     if (plan.next) await rename($, plan.next, text.renameFailed)
     await saveLedger($, dir, withSession(ledger, await $.session.id()))
     showChoice($, 'carried', ledger.goal, plan, await reopenable($, previous))
-    if (hasOpenTask) await $.prompt.submit({ text: `${lead}\n\n${carried}` })
-    else if (!(await fillWithRetry($))) $.ui.toast(text.clearedNotFilled)
+    await $.prompt.submit({ text: lead ? `${lead}\n\n${carried}` : carried })
   } catch {
     if (isLive()) stopCountdown($)
   }
