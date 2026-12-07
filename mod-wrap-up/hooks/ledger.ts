@@ -229,6 +229,14 @@ export const clampCompactTokens = (value: unknown) => {
   return Math.min(1_000_000, Math.max(50_000, tokens))
 }
 
+// Below the mark, a handoff waits for a natural break: Claude asks for one, or work is left running while the session goes quiet.
+export const clampSeamTokens = (value: unknown) => {
+  const tokens = typeof value === 'number' && Number.isFinite(value) ? Math.round(value) : 100_000
+  return Math.min(1_000_000, Math.max(20_000, tokens))
+}
+
+export const pastSeam = (usage: { tokens?: number }, seam: number) => typeof usage.tokens === 'number' && usage.tokens >= seam
+
 export type CompactMarks = { percent: number; tokens: number }
 
 // Whichever mark comes first fires; a fresh or just compacted window reports no figure yet, which never counts as full.

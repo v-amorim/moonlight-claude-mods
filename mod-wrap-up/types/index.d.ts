@@ -7,4 +7,8 @@ declare module 'claude-code' {
     'mod-wrap-up': { pane: boolean; pending: string[]; handoff: { from: string; at: number } }
     'mod-menu': { hidden: boolean; labels: 'always' | 'never'; host: boolean; relay: { to: string; n: number; data: object } }
   }
+  // The tool this mod registers, so its tool.call hook narrows to the tool's arguments.
+  interface McpToolInputs {
+    'mcp__mod-wrap-up__handoff_now': { continue_with?: string }
+  }
 }

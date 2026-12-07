@@ -2,7 +2,7 @@
 // Registers the wrap-up pill, commands, settings pane and handoff or compact actions with the engine.
 import type { ConfigValue, EngineInterface, ModelCompleteRequest, ModelCompleteResult, ModelForkResult, Register, RenderElement } from 'claude-code'
 
-import { archiveLedger, archiveMarkdown, AUTO_SYSTEM, autoPrompt, capWords, clampCompactAt, clampCompactTokens, clampEvery, emptyLedger, flip, gatherFragments, isDue, ledgerMarkdown, MAX_PENDING, mergeDelta, mergeFragments, parseRelated, pendingCandidates, parseUpdate, readLedger, RELATED_SYSTEM, relatedPrompt, restoreContext, shortGoal, shouldCompact, yieldsToManual, countGates, type Carry, type CompactMarks, type Fragment, type GatesRun, type Ledger } from './ledger'
+import { archiveLedger, archiveMarkdown, AUTO_SYSTEM, autoPrompt, capWords, clampCompactAt, clampCompactTokens, clampEvery, clampSeamTokens, pastSeam, emptyLedger, flip, gatherFragments, isDue, ledgerMarkdown, MAX_PENDING, mergeDelta, mergeFragments, parseRelated, pendingCandidates, parseUpdate, readLedger, RELATED_SYSTEM, relatedPrompt, restoreContext, shortGoal, shouldCompact, yieldsToManual, countGates, type Carry, type CompactMarks, type Fragment, type GatesRun, type Ledger } from './ledger'
 import { ALSO_KEEP, buildPrompt, LANGUAGE_RULE, clampWords, compactNote, FORK_FAILURES, isFresh, parseNames, parseThreads, scopeNote, threadsPrompt, THREADS_SYSTEM, transcriptText, type AlsoId, type Names, type Thread } from './handoff'
 import { cardFill, detectNerd, FOOTER_ROWS, lookFor, paneFooter, sepText, titleEdge, type IconMode, withMark } from './look'
 import { isTipMessage, tipText, type EntryMessage, type EntryProps, type Tip, type TipMessage } from './entry'
@@ -13,7 +13,7 @@ import { TOAST_MS, ToastList, toastCards } from './toasts'
 import { actionReveals, openSetting, settingChoice, settingsBody, type Action, type Previews, type Range } from './settings'
 import { recordSpend } from './spend'
 import { bridgeOn, endBridge, folderOf, startBridge, type BridgeRecord } from './bridge'
-import { hasInflight, inflightLines, NONE as NO_WORK, readInflight, stopFile, type Inflight } from './inflight'
+import { hasInflight, inflightLines, isFromTurn, NONE as NO_WORK, readInflight, stopFile, type Inflight } from './inflight'
 import { bytesOf, chunkArgv, scanTail } from './tail'
 import text from './text'
 import { lateNext, latestTitle, planNames, remember, titled, type NamePlan } from './titles'
@@ -32,6 +32,7 @@ let look = lookFor(false)
 let autoOn = false
 let every = 1
 let marks: CompactMarks = { percent: 65, tokens: 400_000 }
+let seam = 100_000
 let compactOn = false
 let newWindow = true
 // /resume lists sessions by the folder they started in, so the next window opens there however far this session's cwd has moved.
@@ -57,10 +58,15 @@ let manualAt: number | null = null
 let carriedAt: number | null = null
 let ledgerPath = ''
 
-// The countdown before the handoff at the mark; left is 0 while the ledger catches up.
-type Countdown = { token: number; left: number; tokens: string; percent: number }
+// The countdown before the handoff at the mark or at a break; left is 0 while the ledger catches up. asked: Claude's handoff_now started it, so a stop tells Claude; note: Claude's own words for the next session.
+type Countdown = { token: number; left: number; tokens: string; percent: number; isSeam: boolean; asked: boolean; note: string }
 let countdown: Countdown | null = null
 let countToken = 0
+// handoff_now waits here for its turn to end; isCancelled waits for the next prompt to tell Claude nothing was cleared.
+let requested: { note: string } | null = null
+let isCancelled = false
+
+const HANDOFF_NOW = 'handoff_now'
 
 // The chain this process works on: the session id it started with, kept across /compact and a carried /clear.
 let chain = ''
@@ -750,6 +756,8 @@ async function sessionStarted($: EngineInterface, record: BridgeRecord) {
   if (session && path) await $.store.set(`transcript:${session}`, { path, at: await $.clock.now() }).catch(() => {})
   if (record.source === 'compact' && !isReplaying) await compactionDone($)
   if (record.source === 'resume' && session && autoOn) await rejoinChain($, session)
+  // session.start never fires on /clear, and the fresh session must still list the tool.
+  if (record.source === 'clear' && !isReplaying && autoOn) await registerHandoffNow($).catch(() => undefined)
 }
 
 // `claude --resume` starts under a fresh id and switches to the resumed one after openLedger already ran, so the resumed id picks the chain again.
@@ -765,22 +773,76 @@ async function rejoinChain($: EngineInterface, session: string) {
 
 const COUNTDOWN_S = 5
 
-// Between turns past the mark, a countdown card above the prompt; its end hands off. Cancel, a draft or a new turn stops it.
-async function startCountdown($: EngineInterface) {
-  if (!autoOn || !compactOn || working || countdown || isRunning || handedOff !== null) return
+// Between turns past the mark, or past the seam at a break, a countdown card above the prompt; its end hands off. Cancel, a draft or a new turn stops it.
+async function startCountdown($: EngineInterface, turnEndMs: number, isAborted: boolean) {
+  const asked = requested
+  requested = null
+  const refuse = () => {
+    if (asked) isCancelled = true
+  }
+  if (!autoOn || working || countdown || isRunning || handedOff !== null) return refuse()
   const { context } = await $.session.usage()
-  if (!shouldCompact(context ?? {}, marks)) return
-  if (working || countdown || (await hasDraft($))) return
+  const usage = context ?? {}
+  const atMark = compactOn && shouldCompact(usage, marks)
+  const atBreak = !atMark && pastSeam(usage, seam) && ((asked !== null && !isAborted) || (compactOn && (await isGoingIdle($, turnEndMs))))
+  if (!(atMark || atBreak) || working || countdown || (await hasDraft($))) return refuse()
   const token = (countToken += 1)
-  countdown = { token, left: COUNTDOWN_S, tokens: `${Math.round((context.tokens ?? 0) / 1000)}K`, percent: Math.round(context.percent ?? 0) }
+  countdown = { token, left: COUNTDOWN_S, tokens: `${Math.round((usage.tokens ?? 0) / 1000)}K`, percent: Math.round(usage.percent ?? 0), isSeam: !atMark, asked: asked !== null, note: asked?.note ?? '' }
   $.ui.invalidate('ui.render')
   tickCountdown($, token)
 }
 
-function stopCountdown($: EngineInterface) {
+// isHandingOff: the countdown ran out and the handoff goes on, so Claude is not told it was cancelled.
+function stopCountdown($: EngineInterface, isHandingOff = false) {
+  if (countdown?.asked && !isHandingOff) isCancelled = true
   countdown = null
   countToken += 1
   $.ui.invalidate('ui.render')
+}
+
+// Work left running past the turn's end means the session goes quiet while it waits, and the prompt cache cools meanwhile.
+async function isGoingIdle($: EngineInterface, turnEndMs: number) {
+  const folder = await folderOf($, 'mod-wrap-up').catch(() => '')
+  const session = String(await $.session.id().catch(() => ''))
+  if (!folder || !session) return false
+  const raw = String(await $.fs.read(stopFile(folder, session)).catch(() => ''))
+  return isFromTurn(raw, turnEndMs) && hasInflight(readInflight(raw, await $.clock.now()))
+}
+
+// The tool sees only what this turn has done; the countdown at its end decides, so a refusal here is only the cheap cases.
+async function handoffNowAnswer($: EngineInterface, agentId: unknown, note: unknown) {
+  if (agentId) return text.handoffNow.subagent
+  // A tool registered before the setting went off stays listed until a restart.
+  if (!autoOn) return text.handoffNow.off
+  if (handedOff !== null) return fill(text.handoffNow.handedOff, { name: handedOff })
+  const { context } = await $.session.usage()
+  const tokens = context?.tokens ?? 0
+  if (!pastSeam({ tokens }, seam)) return fill(text.handoffNow.belowSeam, { tokens: `${Math.round(tokens / 1000)}K`, seam: `${Math.round(seam / 1000)}K` })
+  requested = { note: typeof note === 'string' ? note.trim() : '' }
+  return text.handoffNow.queued
+}
+
+async function registerHandoffNow($: EngineInterface) {
+  await $.tool.register({
+    name: HANDOFF_NOW,
+    description: fill(text.handoffNow.description, { seam: `${Math.round(seam / 1000)}K` }),
+    inputSchema: { type: 'object', properties: { continue_with: { type: 'string', description: text.handoffNow.note } } },
+  })
+}
+
+// A /clear may still be settling when the countdown ends, so a refusal is tried again for a few seconds unless the person starts typing or a turn starts.
+async function clearWithRetry($: EngineInterface) {
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    if (attempt > 0) await $.clock.sleep(500)
+    if (working || (await hasDraft($))) return false
+    try {
+      await $.command.run({ command: 'clear' })
+      return true
+    } catch {
+      // Tried again below.
+    }
+  }
+  return false
 }
 
 const hasDraft = async ($: EngineInterface) => ((await $.prompt.read().catch(() => ({ text: '' }))).text ?? '').trim() !== ''
@@ -812,6 +874,9 @@ async function inflightNow($: EngineInterface): Promise<Inflight> {
 // The countdown ran out: bring the ledger up to date, clear keeping the chain, then send the handoff.
 async function handOffAtMark($: EngineInterface, token: number) {
   const isLive = () => countdown?.token === token
+  const asked = countdown?.asked === true
+  const note = countdown?.note ?? ''
+  let isCleared = false
   try {
     const messages = await $.session.messages().catch(() => [])
     if (Array.isArray(messages) && messages.length > cursor) await runAuto($)
@@ -833,11 +898,11 @@ async function handOffAtMark($: EngineInterface, token: number) {
     const ledger = await tidyAtHandoff($, dir, loaded)
     // Read before the clear, so this session's own run counts: the session after the clear has a new id.
     const restored = restoreContext(ledger, mdOf(dir), undefined, await unfinishedRuns($, ledger), await $.clock.now())
-    const carried = keepsWork ? `${restored}\n\n${fill(text.auto.inflight, { list: inflightLines(work) })}` : restored
+    const carried = [note ? fill(text.auto.nextStep, { note }) : '', restored, keepsWork ? fill(text.auto.inflight, { list: inflightLines(work) }) : ''].filter(Boolean).join('\n\n')
     // The automatic handoff always sends; only the manual one fills the prompt for review.
     const isOpen = ledger.tasks.some(task => task.status === 'open')
     const lead = isOpen ? text.auto.continue : keepsWork ? text.auto.awaitWork : ''
-    stopCountdown($)
+    stopCountdown($, true)
     const plan = await planOf($, ledger.names, ledger)
     if (plan.old) await rename($, plan.old, text.renameOldFailed)
     const previous = String(await $.session.id().catch(() => ''))
@@ -846,21 +911,25 @@ async function handOffAtMark($: EngineInterface, token: number) {
       return
     }
     // A wait for a window that never joined can outlast a draft or a new turn, which a clear must not wipe.
-    if (working || (await hasDraft($))) return
+    if (working || (await hasDraft($))) {
+      if (asked) isCancelled = true
+      return
+    }
     carriedAt = await $.clock.now()
-    try {
-      await $.command.run({ command: 'clear' })
-    } catch {
+    if (!(await clearWithRetry($))) {
       carriedAt = null
+      if (asked) isCancelled = true
       $.ui.toast(text.auto.clearFailed)
       return
     }
+    isCleared = true
     if (plan.next) await rename($, plan.next, text.renameFailed)
     await saveLedger($, dir, withSession(ledger, await $.session.id()))
     showChoice($, 'carried', ledger.goal, plan, await reopenable($, previous))
     await $.prompt.submit({ text: lead ? `${lead}\n\n${carried}` : carried })
   } catch {
     if (isLive()) stopCountdown($)
+    else if (asked && !isCleared) isCancelled = true
   }
 }
 
@@ -1164,7 +1233,7 @@ function handedOffCard({ Box, Client, Text }: Elements, next: string, isStill: b
 }
 
 function countdownCard({ Box, Button, Text }: Elements & { Button: (props: any) => RenderElement }, shown: Countdown, onCancel: () => void) {
-  const line = shown.left > 0 ? fill(text.auto.countdown, { tokens: shown.tokens, percent: shown.percent, seconds: shown.left }) : fill(text.auto.updating, { tokens: shown.tokens, percent: shown.percent })
+  const line = shown.left > 0 ? fill(shown.isSeam ? text.auto.seamCountdown : text.auto.countdown, { tokens: shown.tokens, percent: shown.percent, seconds: shown.left }) : fill(text.auto.updating, { tokens: shown.tokens, percent: shown.percent })
   const scope = 'wrap-up-countdown-cancel-pill'
   return (
     <Box key="wrap-up-countdown-card" flexDirection="row" columnGap={1} paddingX={1} borderStyle="round" borderColor={THEME.border} backgroundColor={cardFill()}>
@@ -1294,6 +1363,7 @@ export const register: Register = (on, options) => {
   compactOn = options.auto_compact === true
   newWindow = options.new_window === true
   marks = { percent: clampCompactAt(options.compact_at), tokens: clampCompactTokens(options.compact_at_tokens) }
+  seam = clampSeamTokens(options.seam_at_tokens)
   look = lookFor(iconMode === 'nerd')
 
   on('session.start', async ($, e, next) => {
@@ -1312,6 +1382,7 @@ export const register: Register = (on, options) => {
       description: text.commandDescription,
       argumentHint: '[settings]',
     })
+    if (autoOn) await registerHandoffNow($).catch(() => undefined)
     await $.state.set({ plugin: 'mod-wrap-up', key: 'pane' }, await isOpen($))
     $.ui.invalidate('ui.render')
     const token = (await $.env.get('WRAPUP_JOIN').catch(() => undefined)) ?? ''
@@ -1321,6 +1392,9 @@ export const register: Register = (on, options) => {
   })
 
   on('command.run', { command: 'mod-wrap-up' }, async ($, e) => ({ text: await answer($, e.args) }))
+
+  // Answered here, ahead of the permission check: the countdown at the turn's end is where the person can say no.
+  on('tool.call', { tool: 'mcp__mod-wrap-up__handoff_now' }, async ($, e) => ({ result: await handoffNowAnswer($, e.agentId, e.continue_with) }))
 
   // session.start does not fire on /clear, session.end does: that is the cue to fill a waiting handoff.
   on('session.end', async ($, e, next) => {
@@ -1333,6 +1407,8 @@ export const register: Register = (on, options) => {
     inject = false
     choice = null
     held = null
+    requested = null
+    isCancelled = false
     if (e.reason === 'clear') {
       clearedFrom = e.sessionId
       const now = await $.clock.now()
@@ -1369,7 +1445,8 @@ export const register: Register = (on, options) => {
       turnsSince += 1
       const isUpdate = autoOn && isDue(turnsSince, every)
       if (isUpdate) turnsSince = 0
-      if (autoOn) $.clock.after(0, () => void (isUpdate ? runAuto($) : Promise.resolve()).then(() => startCountdown($)).catch(() => undefined))
+      const endedAt = await $.clock.now()
+      if (autoOn) $.clock.after(0, () => void (isUpdate ? runAuto($) : Promise.resolve()).then(() => startCountdown($, endedAt, e.isAborted)).catch(() => undefined))
     }
 
     return next(e)
@@ -1378,9 +1455,13 @@ export const register: Register = (on, options) => {
   // The bridge's SessionStart record says a compaction ended; a context entry can only ride a prompt, so the next one carries the restore.
   on('prompt.submit', async ($, e, next) => {
     if (!autoOn || e.origin?.kind !== 'composer' || e.turnId) return next(e)
-    const context = await promptContext($, e.text).catch(() => '')
+    // A prompt sent inside a countdown tick lands before turn.start, so it stops the countdown here.
+    if (countdown) stopCountdown($)
+    const cancelled = isCancelled ? text.auto.cancelled : ''
+    isCancelled = false
+    const added = [await promptContext($, e.text).catch(() => ''), cancelled].filter(Boolean)
 
-    return next(context ? { ...e, context: [...(e.context ?? []), context] } : e)
+    return next(added.length ? { ...e, context: [...(e.context ?? []), ...added] } : e)
   })
 
   on('ui.close', async ($, e, next) => {

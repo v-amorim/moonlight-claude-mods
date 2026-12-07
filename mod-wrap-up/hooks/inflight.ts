@@ -37,5 +37,11 @@ export function readInflight(raw: string, nowMs: number): Inflight {
 
 export const hasInflight = (work: Inflight) => work.tasks.length + work.crons.length > 0
 
+// The Stop hook may land after the turn ends, so a record from before this turn's end describes the turn before it.
+export const isFromTurn = (raw: string, turnEndMs: number) => {
+  const wroteS = Number(raw.slice(0, raw.indexOf('\n')))
+  return raw.includes('\n') && Number.isFinite(wroteS) && wroteS >= Math.floor(turnEndMs / 1000) - 1
+}
+
 // One line per task or wake-up, so the session after the clear knows which notifications are coming and can stop one by its id.
 export const inflightLines = (work: Inflight) => [...work.tasks, ...work.crons].map(item => `- ${item.kind} ${item.id || '?'}${item.about ? `: ${item.about}` : ''}`).join('\n')

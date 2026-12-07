@@ -5,9 +5,9 @@ import { compactNote } from '../hooks/handoff'
 import { latestTitle, lateNext, planNames, remember } from '../hooks/titles'
 import { bytesOf, scanTail, textOf } from '../hooks/tail'
 import { readJoin } from '../hooks/window'
-import { hasInflight, inflightLines, MAX_AGE_S, NONE as NO_WORK, readInflight, stopFile } from '../hooks/inflight'
+import { hasInflight, inflightLines, isFromTurn, MAX_AGE_S, NONE as NO_WORK, readInflight, stopFile } from '../hooks/inflight'
 import { archiveLedger, archiveMarkdown, countGates, GATES_FRESH_MS, MAX_PENDING, pendingCandidates } from '../hooks/ledger'
-import { autoPrompt, capWords, clampCompactAt, clampCompactTokens, clampEvery, digest, emptyLedger, flip, gatherFragments, type Delta, isDue, mergeDelta, mergeFragments, parseRelated, parseUpdate, ledgerMarkdown, readLedger, restoreContext, shouldCompact, yieldsToManual } from '../hooks/ledger'
+import { autoPrompt, capWords, clampCompactAt, clampCompactTokens, clampEvery, clampSeamTokens, pastSeam, digest, emptyLedger, flip, gatherFragments, type Delta, isDue, mergeDelta, mergeFragments, parseRelated, parseUpdate, ledgerMarkdown, readLedger, restoreContext, shouldCompact, yieldsToManual } from '../hooks/ledger'
 
 // Automatic handoff is opt-in, so these tests turn it on unless a test sets its own value.
 const test = (name: string, ...rest: TestRest) => {
@@ -1871,4 +1871,165 @@ test('the handoff at the mark appends the archive block to the old archive and s
   expect(saved(w).decisions.map(item => item.id)).toEqual(['d1', 'd3'])
   expect(w.files.get(MD_FILE)).not.toContain('Write the schema')
   expect(w.submittedText[0]).not.toContain('/fold')
+})
+
+const HANDOFF_NOW = 'mcp__mod-wrap-up__handoff_now'
+const SEAM_LINE = 'Context at 110K (55%), handing off at a break in 5 s'
+const CANCELLED = 'The handoff Claude asked for was cancelled'
+
+test('the seam setting clamps to its range, and only a token count at or past it counts', () => {
+  expect([clampSeamTokens(undefined), clampSeamTokens(5_000), clampSeamTokens(2_000_000), clampSeamTokens(123_456)]).toEqual([100_000, 20_000, 1_000_000, 123_456])
+  expect([pastSeam({ tokens: 100_000 }, 100_000), pastSeam({ tokens: 99_999 }, 100_000), pastSeam({}, 100_000)]).toEqual([true, false, false])
+})
+
+test('a Stop record counts for a turn only when written at or after its end, a second of slack allowed', () => {
+  const endMs = NOW_S * 1000
+  expect([isFromTurn(stopRecord(RUNNING, NOW_S), endMs), isFromTurn(stopRecord(RUNNING, NOW_S - 1), endMs), isFromTurn(stopRecord(RUNNING, NOW_S - 5), endMs), isFromTurn('', endMs)]).toEqual([true, true, false, false])
+})
+
+// Past the 100K seam and below both marks: only a break hands off here.
+async function pastTheSeam($: any, on: any, files = autoFiles()) {
+  const w = world(on, files, () => UPDATE('HANDOFF-TWO'))
+  w.flags.percent = 55
+  w.flags.tokens = 110_000
+  w.flags.onClear = async () => {
+    await $.session.end({ reason: 'clear', sessionId: w.flags.id, resume: {} } as never)
+    w.flags.id = 's2'
+  }
+  on('turn.start', (_$: unknown, e: { turnId: string }) => ({ turnId: e.turnId }))
+  const band = await $.ui.mount(BAND)
+  return { w, band }
+}
+
+const askHandoff = async ($: any, input: Record<string, unknown> = {}) => JSON.stringify(await $.tool.call({ tool: HANDOFF_NOW, ...input }))
+
+test('handoff_now below the seam is refused with the numbers, and the turn end starts nothing', { options: { icons: 'safe' } }, async ($, on) => {
+  const { w, band } = await pastTheSeam($, on)
+  w.flags.tokens = 60_000
+  expect(await askHandoff($)).toContain('holds 60K tokens, below the 100K token mark')
+  await $.turn.complete(MAIN_TURN)
+  await w.clock.advance(10_000)
+  expect(w.clears).toHaveLength(0)
+  expect(await band.find({ key: 'wrap-up-countdown-card' })).toBeUndefined()
+  await band.unmount()
+})
+
+test('handoff_now from a subagent is refused and queues nothing', { options: { icons: 'safe' } }, async ($, on) => {
+  const { w, band } = await pastTheSeam($, on)
+  expect(await askHandoff($, { agentId: 'a1' })).toContain('only the main session can hand off')
+  await $.turn.complete(MAIN_TURN)
+  await w.clock.advance(10_000)
+  expect(w.clears).toHaveLength(0)
+  await band.unmount()
+})
+
+test('handoff_now past the seam counts down at the turn end, even with the mark switch off, and sends the note above the handoff', { options: { icons: 'safe' } }, async ($, on) => {
+  const { w, band } = await pastTheSeam($, on)
+  expect(await askHandoff($, { continue_with: 'Run the migration next' })).toContain('Handoff queued')
+  await $.turn.complete(MAIN_TURN)
+  await w.clock.advance(1)
+  expect(await band.find({ type: 'Text', text: SEAM_LINE })).toBeDefined()
+  await w.clock.advance(5000)
+  await w.clock.advance(1)
+  expect(w.clears).toEqual(['clear'])
+  const sent = w.submittedText[0]!
+  expect(sent).toContain('Next step, as written before the clear:\nRun the migration next')
+  expect(sent.indexOf('Run the migration next')).toBeLessThan(sent.indexOf('HANDOFF-TWO'))
+  await band.unmount()
+})
+
+test('a cancelled handoff_now countdown tells Claude on the next prompt, once', { options: { icons: 'safe' } }, async ($, on) => {
+  const { w, band } = await pastTheSeam($, on)
+  await askHandoff($)
+  await $.turn.complete(MAIN_TURN)
+  await w.clock.advance(1)
+  await band.press({ key: 'wrap-up-countdown-cancel' })
+  await w.clock.advance(10_000)
+  expect(w.clears).toHaveLength(0)
+  await $.prompt.submit({ text: 'keep going', wait: false, origin: COMPOSER } as never)
+  await $.prompt.submit({ text: 'and more', wait: false, origin: COMPOSER } as never)
+  expect(w.submitted.map(context => (context ?? []).some(item => item.includes(CANCELLED)))).toEqual([true, false])
+  await band.unmount()
+})
+
+test('a prompt sent during a handoff_now countdown stops it and carries the cancelled note', { options: { icons: 'safe' } }, async ($, on) => {
+  const { w, band } = await pastTheSeam($, on)
+  await askHandoff($)
+  await $.turn.complete(MAIN_TURN)
+  await w.clock.advance(1)
+  await $.prompt.submit({ text: 'wait, one more thing', wait: false, origin: COMPOSER } as never)
+  await w.clock.advance(10_000)
+  expect(w.clears).toHaveLength(0)
+  expect((w.submitted[0] ?? []).some(item => item.includes(CANCELLED))).toBe(true)
+  await band.unmount()
+})
+
+test('an aborted turn drops the handoff_now request and says so on the next prompt', { options: { icons: 'safe' } }, async ($, on) => {
+  const { w, band } = await pastTheSeam($, on)
+  await askHandoff($)
+  await $.turn.complete({ ...(MAIN_TURN as object), isAborted: true } as never)
+  await w.clock.advance(10_000)
+  expect(w.clears).toHaveLength(0)
+  await $.prompt.submit({ text: 'never mind', wait: false, origin: COMPOSER } as never)
+  expect((w.submitted[0] ?? []).some(item => item.includes(CANCELLED))).toBe(true)
+  await band.unmount()
+})
+
+// A Stop record written offsetS seconds from the mock clock's now, which is where the turn ends.
+const stoppedAt = (w: World, offsetS: number) => w.files.set(STOP_FILE, stopRecord(RUNNING, Math.floor(w.clock.now() / 1000) + offsetS))
+
+test('with the mark switch on, a turn that ends past the seam with work still running hands off in this tab', FULL, async ($, on) => {
+  const { w, band } = await pastTheSeam($, on)
+  stoppedAt(w, 1)
+  await $.turn.complete(MAIN_TURN)
+  await w.clock.advance(1)
+  expect(await band.find({ type: 'Text', text: SEAM_LINE })).toBeDefined()
+  await w.clock.advance(5000)
+  await w.clock.advance(1)
+  expect(w.clears).toEqual(['clear'])
+  expect(w.submittedText[0]).toContain('- shell b1: pick board')
+  await band.unmount()
+})
+
+test('a Stop record left from an earlier turn never starts a handoff at a break', FULL, async ($, on) => {
+  const { w, band } = await pastTheSeam($, on)
+  stoppedAt(w, -600)
+  await $.turn.complete(MAIN_TURN)
+  await w.clock.advance(10_000)
+  expect(w.clears).toHaveLength(0)
+  await band.unmount()
+})
+
+test('without the mark switch, work left running past the seam starts nothing', { options: { icons: 'safe' } }, async ($, on) => {
+  const { w, band } = await pastTheSeam($, on)
+  stoppedAt(w, 1)
+  await $.turn.complete(MAIN_TURN)
+  await w.clock.advance(10_000)
+  expect(w.clears).toHaveLength(0)
+  await band.unmount()
+})
+
+test('a refused clear at the mark is tried again every half second, and the handoff goes once it lands', FULL, async ($, on) => {
+  const { w, band } = await atTheMark($, on)
+  w.flags.clearFails = true
+  await w.clock.advance(5000)
+  await w.clock.advance(1)
+  expect(w.clears).toHaveLength(0)
+  w.flags.clearFails = false
+  await w.clock.advance(500)
+  await w.clock.advance(1)
+  expect(w.clears).toEqual(['clear'])
+  expect(w.submittedText).toHaveLength(1)
+  await band.unmount()
+})
+
+test('handoff_now is registered at session start with the seam in its description, and only with the automatic handoff on', { options: { icons: 'safe', seam_at_tokens: 150_000 } }, async ($, on) => {
+  const tools: { name: string; description: string }[] = []
+  world(on, autoFiles(), () => UPDATE('X'))
+  on('tool.register', (_$: unknown, e: { name: string; description: string }) => (tools.push(e), { value: { tool: `mcp__mod-wrap-up__${e.name}` } }))
+  on('state.set', () => ({ value: { isSet: true, version: 1 } }))
+  on('state.get', () => ({ value: { value: undefined, version: 0 } }))
+  await $.session.start({ cwd: 'C:/work/proj' } as never)
+  expect(tools.map(tool => tool.name)).toEqual(['handoff_now'])
+  expect(tools[0]!.description).toContain('refused below 150K tokens')
 })

@@ -1,6 +1,6 @@
 {
   "name": "mod-wrap-up",
-  "version": "2.5.0",
+  "version": "2.6.0",
   "description": "Wrap up: hand off to a fresh session (summarize, /clear, fill the handoff) or fill a /compact that keeps what you pick",
   "license": "MIT",
   "author": {
@@ -67,6 +67,14 @@
       "description": "Tokens that start the countdown. Whichever mark comes first, tokens or percent, starts it",
       "default": 400000,
       "min": 50000,
+      "max": 1000000
+    },
+    "seam_at_tokens": {
+      "type": "number",
+      "title": "Hand off at a break (tokens)",
+      "description": "Past this many tokens, a break hands off before the mark: Claude calls handoff_now, or a turn ends with background work or a wake-up still pending. Claude's call needs Automatic handoff on. The turn end also needs Auto handoff at the mark on",
+      "default": 100000,
+      "min": 20000,
       "max": 1000000
     },
     "icons": {

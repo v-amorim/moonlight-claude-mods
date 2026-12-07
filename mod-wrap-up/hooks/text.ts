@@ -38,6 +38,9 @@ export default {
   },
   "auto": {
     "countdown": "Context at {tokens} ({percent}%), handing off in {seconds} s",
+    "seamCountdown": "Context at {tokens} ({percent}%), handing off at a break in {seconds} s",
+    "nextStep": "Next step, as written before the clear:\n{note}",
+    "cancelled": "The handoff Claude asked for was cancelled, so the context was NOT cleared. Carry on in this session and do not call handoff_now again for this break.",
     "updating": "Context at {tokens} ({percent}%), updating the ledger before the handoff",
     "continue": "The context was cleared to make room. Continue the open task from this handoff.",
     "awaitWork": "The context was cleared to make room. Work started before the clear is still running: wait for its results and carry on from this handoff.",
@@ -125,5 +128,14 @@ export default {
     "emptyReply": "The model returned no handoff",
     "aborted": "The summary was interrupted"
   },
-  "tipToast": {"label":"Dismiss","text":"hides this message"}
+  "tipToast": {"label":"Dismiss","text":"hides this message"},
+  "handoffNow": {
+    "description": "Hands this session off to a fresh one at a natural break, before the context fills up: the chat is cleared and the next session starts from the ledger's handoff, so it keeps the goal, decisions, open tasks and files. Call it once, as the last thing in your turn, when a task has just finished, before a long wait (a build, a background agent, a scheduled wake-up), or when the work turns to a new topic. Do not call it in the middle of a task. The handoff runs after your turn ends, behind a 5 second countdown the user can cancel. continue_with is your own note for the next session: the very next step, the commands or files it needs, and anything you were about to do that the ledger may miss. It is refused below {seam} tokens of context.",
+    "note": "The next step for the fresh session, in a few sentences: what to do first, the commands or files it needs, and what you were about to do.",
+    "queued": "Handoff queued: a 5 second countdown starts when this turn ends, and the user can cancel it. End your turn now. Your note opens the next session.",
+    "belowSeam": "Not handed off: the context holds {tokens} tokens, below the {seam} token mark for a handoff at a break. Keep working in this session.",
+    "subagent": "Not handed off: only the main session can hand off.",
+    "off": "Not handed off: the automatic handoff is off in mod-wrap-up's settings.",
+    "handedOff": "Not handed off: this session already handed off to {name}."
+  }
 }
