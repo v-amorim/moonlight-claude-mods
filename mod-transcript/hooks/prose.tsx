@@ -241,27 +241,29 @@ function markText({ strongEm, em, em2, strike, alt, src, kbd, math, note }: Reco
   return strongEm ?? em ?? em2 ?? strike ?? ''
 }
 
-const BULLET = /^([-*+]|\d+\.) +/
+const BULLET = /^([ \t]*)([-*+]|\d+\.) +/
 const TASK = /^\[([ xX])\] +/
 // Task boxes: Nerd checkbox glyphs, or the bracket pair where the font has none. Local, since style.ts is a shared copy.
 const BOX = { nerd: { done: '\u{F14A}', open: '\u{F096}' }, safe: { done: '[x]', open: '[ ]' } }
 export const hasTask = (paragraph: string) => /^\s*([-*+]|\d+\.)\s+\[[ xX]\]\s/m.test(paragraph)
-// A paragraph the mod can draw: plain lines and one level of bullets, nothing Claude Code draws a block for.
+// A paragraph the mod can draw: plain lines and bullets at any depth, nothing Claude Code draws a block for; an indented line that is no bullet may be code.
 export const isSimple = (paragraph: string) =>
-  paragraph.split('\n').every(line => !/^\s*(#|>|```|~~~|\|)/.test(line) && !/^( {2,}|\t)\S/.test(line) && !/^\s*([-*_])\s*\1\s*\1\s*$/.test(line))
+  paragraph.split('\n').every(line => !/^\s*(#|>|```|~~~|\|)/.test(line) && !/^( {2,}|\t)(?!([-*+]|\d+\.) +)\S/.test(line) && !/^\s*([-*_])\s*\1\s*\1\s*$/.test(line))
 
 export function proseBlock(elements: Elements, paragraph: string, look: Inline, key: string) {
   const { Box, Text } = elements
-  const items: { bullet: string; text: string; task?: 'done' | 'open' }[] = []
+  const items: { bullet: string; text: string; indent: number; task?: 'done' | 'open' }[] = []
   for (const line of paragraph.split('\n')) {
     const bullet = BULLET.exec(line)
     // Each written line keeps its row, since a reply breaks lines on purpose; only a bullet's indented continuation joins it.
     if (bullet) {
       const rest = line.slice(bullet[0].length)
       const task = TASK.exec(rest)
-      items.push({ bullet: bullet[1]!, text: task ? rest.slice(task[0].length) : rest, task: task ? (task[1] === ' ' ? 'open' : 'done') : undefined })
+      // A sub-item sits as far in as it was written, so it lines up under its parent's text.
+      const indent = cells(bullet[1]!.replace(/\t/g, '  '))
+      items.push({ bullet: bullet[2]!, text: task ? rest.slice(task[0].length) : rest, indent, task: task ? (task[1] === ' ' ? 'open' : 'done') : undefined })
     } else if (items.at(-1)?.bullet && line.startsWith(' ')) items.at(-1)!.text += ` ${line.trim()}`
-    else items.push({ bullet: '', text: line.trim() })
+    else items.push({ bullet: '', text: line.trim(), indent: 0 })
   }
   const box = look.nerd ? BOX.nerd : BOX.safe
   // A hovered copy choice washes and dims the text; at rest this adds nothing.
@@ -270,14 +272,14 @@ export function proseBlock(elements: Elements, paragraph: string, look: Inline, 
     <Box key={key} flexDirection="column">
       {items.map((item, at) =>
         item.task ? (
-          <Box key={`${key}-item-${at}`} flexDirection="row">
+          <Box key={`${key}-item-${at}`} flexDirection="row" paddingLeft={item.indent}>
             <Box key={`${key}-mark-${at}`} width={cells(box[item.task]) + 1} flexShrink={0}>
               <Text {...ink(THEME.accent)}>{`${box[item.task]} `}</Text>
             </Box>
             <Text key={`${key}-text-${at}`} wrap="wrap" {...ink(item.task === 'done' ? THEME.muted : undefined)}>{inline(elements, item.text, look, `${key}-${at}`)}</Text>
           </Box>
         ) : item.bullet ? (
-          <Box key={`${key}-item-${at}`} flexDirection="row">
+          <Box key={`${key}-item-${at}`} flexDirection="row" paddingLeft={item.indent}>
             <Box key={`${key}-mark-${at}`} width={item.bullet.length + 1} flexShrink={0}>
               <Text {...ink()}>{`${item.bullet} `}</Text>
             </Box>

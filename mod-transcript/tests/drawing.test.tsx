@@ -239,7 +239,19 @@ test('a hex color in a block the mod leaves to Claude Code, such as a level-4 he
   expect((await table.findAll({ type: 'Text', text: '●' })).some((square: any) => square.props.color === '#7386D0')).toBe(true)
 })
 
-const TABLE_REPLY = 'Here is where each mod draws:\n\n| Mod | Surface | Rows |\n| --- | --- | ---: |\n| `blast-radius` | band + pane | 42 |\n| file-tree | pane | 318 |\n\nThe transcript is the busiest.'
+test('a nested list is the mod own: sub-items indent under their parent, with colours as pills and no strip; an indented code line stays Claude Code', async ($, on) => {
+  const mount = await open($, on)
+  const reply = await mount('AssistantMessage', ID(7), { text: '- **Merge:** two files:\n  - `pick/SKILL.md` merged.\n  - fill #1C2033 here.\n- Back out.', isFirstOfReply: true })
+  expect(await reply.find({ type: 'Text', text: 'base AssistantMessage' })).toBeUndefined()
+  expect(await reply.find({ key: 'toggle-colors' })).toBeUndefined()
+  expect((await reply.findAll({ type: 'Text', text: '●' })).some((square: any) => square.props.color === '#1C2033')).toBe(true)
+  const indent = async (at: number) => (await reply.find({ key: `toggle-prose-0-item-${at}` }))?.props.paddingLeft ?? 0
+  expect(await Promise.all([0, 1, 2, 3].map(indent))).toEqual([0, 2, 2, 0])
+  const code = await mount('AssistantMessage', ID(8), { text: 'Run this, colour #1C2033:\n    npm test', isFirstOfReply: true })
+  expect(await code.find({ key: 'toggle-colors' })).toBeDefined()
+})
+
+const TABLE_REPLY ='Here is where each mod draws:\n\n| Mod | Surface | Rows |\n| --- | --- | ---: |\n| `blast-radius` | band + pane | 42 |\n| file-tree | pane | 318 |\n\nThe transcript is the busiest.'
 
 test('a reply table draws caps headers in the dim colour, hairlines between rows, no sides, and numbers aligned right', async ($, on) => {
   const mount = await open($, on)
