@@ -2,7 +2,7 @@
 // Registers the wrap-up pill, commands, settings pane and handoff or compact actions with the engine.
 import type { ConfigValue, EngineInterface, ModelCompleteRequest, ModelCompleteResult, ModelForkResult, Register, RenderElement } from 'claude-code'
 
-import { archiveLedger, archiveMarkdown, AUTO_SYSTEM, autoPrompt, capWords, clampCompactAt, clampCompactTokens, clampEvery, clampSeamTokens, pastSeam, emptyLedger, flip, gatherFragments, isDue, ledgerMarkdown, MAX_PENDING, mergeDelta, mergeFragments, parseRelated, pendingCandidates, parseUpdate, readLedger, RELATED_SYSTEM, relatedPrompt, restoreContext, shortGoal, shouldCompact, yieldsToManual, countGates, type Carry, type CompactMarks, type Fragment, type GatesRun, type Ledger } from './ledger'
+import { archiveLedger, archiveMarkdown, AUTO_SYSTEM, autoPrompt, capWords, clampCompactAt, clampCompactTokens, clampEvery, clampSeamTokens, pastSeam, emptyLedger, flip, gatherFragments, isDue, ledgerLines, ledgerMarkdown, MAX_PENDING, mergeDelta, mergeFragments, parseRelated, pendingCandidates, parseUpdate, readLedger, recallLines, RELATED_SYSTEM, relatedPrompt, restoreContext, shortGoal, shouldCompact, yieldsToManual, countGates, type Carry, type CompactMarks, type Delta, type Fragment, type GatesRun, type Ledger } from './ledger'
 import { ALSO_KEEP, buildPrompt, LANGUAGE_RULE, clampWords, compactNote, FORK_FAILURES, isFresh, parseNames, parseThreads, scopeNote, threadsPrompt, THREADS_SYSTEM, transcriptText, type AlsoId, type Names, type Thread } from './handoff'
 import { cardFill, detectNerd, FOOTER_ROWS, lookFor, paneFooter, sepText, titleEdge, type IconMode, withMark } from './look'
 import { isTipMessage, tipText, type EntryMessage, type EntryProps, type Tip, type TipMessage } from './entry'
@@ -10,6 +10,7 @@ import { choiceCells, type ChoiceProps } from './choice'
 import { hiddenReadouts, labelsOf, PILL, pill, pillRow, splitRow, tabRow, tipLine } from './pills'
 import { relayedTo } from './relay'
 import { TOAST_MS, ToastList, toastCards } from './toasts'
+import { logCall } from './calllog'
 import { actionReveals, openSetting, settingChoice, settingsBody, type Action, type Previews, type Range } from './settings'
 import { recordSpend } from './spend'
 import { bridgeOn, endBridge, folderOf, startBridge, type BridgeRecord } from './bridge'
@@ -50,9 +51,14 @@ let turnsSince = 0
 let runId = 0
 let epoch = 0
 let cursor = 0
+// Handoffs at the mark in a row whose ledger update failed; the third goes ahead anyway.
+let failedMarks = 0
+const MAX_FAILED_MARKS = 3
 // A clear waits for the first prompt to decide; a compaction waits for the next one to carry the handoff.
 let awaitFirst = false
 let inject = false
+// Recall lines already sent this session, so a long talk on one topic does not repeat them on every prompt.
+const recalled = new Set<string>()
 let manualAt: number | null = null
 // When the mod's own clear at the mark ran, so the first prompt after it never asks "related?".
 let carriedAt: number | null = null
@@ -587,14 +593,29 @@ async function appendArchive($: EngineInterface, dir: string, block: string) {
   }
 }
 
-// At a handoff the done, replaced and week-old items move to the chain's archive.
-async function tidyAtHandoff($: EngineInterface, dir: string, ledger: Ledger) {
+// The chain's archive files that exist, oldest first.
+async function archivePaths($: EngineInterface, dir: string) {
+  const names = new Set((await $.fs.list(dir).catch(() => [])).map(entry => entry.name))
+  const found: string[] = []
+  for (let n = 1; names.has(archiveName(n)); n += 1) found.push(`${dir}/${archiveName(n)}`)
+  return found
+}
+
+// Recorded at handoff only, since the path never changes within a session.
+async function withTranscript($: EngineInterface, ledger: Ledger) {
+  const id = await $.session.id().catch(() => '')
+  const path = id ? await transcriptOf($, id).catch(() => '') : ''
+  return path && ledger.transcripts[id] !== path ? { ...ledger, transcripts: { ...ledger.transcripts, [id]: path } } : ledger
+}
+
+// At a handoff the session's transcript is noted, and the settled items move to the chain's archive.
+async function tidyAtHandoff($: EngineInterface, dir: string, loaded: Ledger) {
+  const ledger = await withTranscript($, loaded)
   const { live, gone } = archiveLedger(ledger)
-  if (!gone) return ledger
   try {
-    await appendArchive($, dir, archiveMarkdown(gone, await $.clock.now()))
-    await saveLedger($, dir, live)
-    return live
+    if (gone) await appendArchive($, dir, archiveMarkdown(gone, await $.clock.now()))
+    if (gone || ledger !== loaded) await saveLedger($, dir, gone ? live : ledger)
+    return gone ? live : ledger
   } catch {
     // The live ledger stays whole when its archive cannot be written.
     return ledger
@@ -878,9 +899,21 @@ async function handOffAtMark($: EngineInterface, token: number) {
   const note = countdown?.note ?? ''
   let isCleared = false
   try {
-    const messages = await $.session.messages().catch(() => [])
-    if (Array.isArray(messages) && messages.length > cursor) await runAuto($)
+    // A new run supersedes one still in flight from an earlier turn end, so the outcome acted on covers every turn up to now.
+    let outcome = await runAuto($)
+    if (!isSettled(outcome) && isLive()) outcome = await runAuto($)
     if (!isLive()) return
+    let unextracted = ''
+    if (isSettled(outcome)) failedMarks = 0
+    else if ((failedMarks += 1) < MAX_FAILED_MARKS) {
+      stopCountdown($)
+      $.ui.toast(text.auto.updateFailed)
+      return
+    } else {
+      // Holding the clear forever would fill the window, so the next session is told where the missing turns are.
+      const session = String(await $.session.id().catch(() => ''))
+      unextracted = fill(text.auto.unextracted, { path: (await transcriptOf($, session).catch(() => '')) || session })
+    }
     if (working || (await hasDraft($))) {
       stopCountdown($)
       return
@@ -897,8 +930,8 @@ async function handOffAtMark($: EngineInterface, token: number) {
     }
     const ledger = await tidyAtHandoff($, dir, loaded)
     // Read before the clear, so this session's own run counts: the session after the clear has a new id.
-    const restored = restoreContext(ledger, mdOf(dir), undefined, await unfinishedRuns($, ledger), await $.clock.now())
-    const carried = [note ? fill(text.auto.nextStep, { note }) : '', restored, keepsWork ? fill(text.auto.inflight, { list: inflightLines(work) }) : ''].filter(Boolean).join('\n\n')
+    const restored = restoreContext(ledger, mdOf(dir), undefined, await unfinishedRuns($, ledger), await $.clock.now(), await archivePaths($, dir))
+    const carried = [note ? fill(text.auto.nextStep, { note }) : '', restored, keepsWork ? fill(text.auto.inflight, { list: inflightLines(work) }) : '', unextracted].filter(Boolean).join('\n\n')
     // The automatic handoff always sends; only the manual one fills the prompt for review.
     const isOpen = ledger.tasks.some(task => task.status === 'open')
     const lead = isOpen ? text.auto.continue : keepsWork ? text.auto.awaitWork : ''
@@ -933,37 +966,93 @@ async function handOffAtMark($: EngineInterface, token: number) {
   }
 }
 
+type AutoFailure = 'no-dir' | 'no-reply' | 'unparsable' | 'superseded-run' | 'threw'
+type AutoOutcome = { status: 'saved'; delta: Delta } | { status: 'nothing' } | { status: 'failed'; reason: AutoFailure }
+
+const NOTHING: AutoOutcome = { status: 'nothing' }
+const failed = (reason: AutoFailure): AutoOutcome => ({ status: 'failed', reason })
+const isSettled = (outcome: AutoOutcome) => outcome.status !== 'failed'
+const addedOf = (delta?: Delta) => ({ decisions: delta?.decisions.length ?? 0, superseded: delta?.superseded.length ?? 0, done: delta?.done.length ?? 0, opened: delta?.opened.length ?? 0, problems: delta?.problems?.length ?? 0, ideas: delta?.ideas?.length ?? 0, picks: delta?.picks?.length ?? 0 })
+
+// Every outcome leaves one log line; the chain and session are read before the call, since a clear during it moves both.
+async function runAuto($: EngineInterface): Promise<AutoOutcome> {
+  // A tab that handed off leaves the log to the new one too, so the two never trim it at once.
+  if (!autoOn || handedOff !== null) return NOTHING
+  const of = chain
+  const session = String(await $.session.id().catch(() => ''))
+  const outcome = await updateLedger($).catch(() => failed('threw'))
+  const dir = await ledgerDir($)
+  if (dir) await logCall($, dir, of || chain, { at: await $.clock.now().catch(() => Date.now()), session, kind: 'auto', outcome: outcome.status === 'failed' ? `failed:${outcome.reason}` : outcome.status, added: addedOf(outcome.status === 'saved' ? outcome.delta : undefined) })
+  return outcome
+}
+
+// Each answered question as one decision line; a refused, errored or dismissed call yields none.
+function answeredLines(out: unknown) {
+  const call = out as { deny?: unknown; isError?: unknown; result?: { answers?: unknown } } | null
+  if (!call || call.deny !== undefined || call.isError) return []
+  const answers = call.result?.answers
+  if (!answers || typeof answers !== 'object') return []
+  return Object.entries(answers)
+    .filter((entry): entry is [string, string | number] => (typeof entry[1] === 'string' && entry[1].trim() !== '') || typeof entry[1] === 'number')
+    .map(([question, answer]) => fill(text.auto.answered, { question: question.trim(), answer: String(answer).trim() }))
+}
+
+// An answer reaches the ledger when given, not at the next update, so a clear before that update cannot lose it.
+async function recordAnswers($: EngineInterface, out: unknown) {
+  const dir = await ledgerDir($)
+  const of = chain
+  if (!dir || !of) return
+  const session = String(await $.session.id().catch(() => ''))
+  let outcome = 'saved'
+  let delta: Delta | undefined
+  try {
+    const decisions = answeredLines(out)
+    if (!decisions.length) return
+    delta = { decisions, superseded: [], done: [], opened: [] }
+    const now = await $.clock.now()
+    const ledger = (await loadLedger($, dir, of)) ?? emptyLedger(now, session, rootCwd)
+    await saveLedger($, dir, mergeDelta(ledger, delta, now), of)
+  } catch {
+    outcome = 'failed:threw'
+  }
+  await logCall($, dir, of, { at: await $.clock.now().catch(() => Date.now()), session, kind: 'answer', outcome, added: addedOf(delta) })
+}
+
 // A session that handed off to a new tab leaves the ledger to it, so the two never write the chain at once.
-async function runAuto($: EngineInterface) {
-  if (!autoOn || isRunning || handedOff !== null) return
+async function updateLedger($: EngineInterface): Promise<AutoOutcome> {
+  if (!autoOn || handedOff !== null) return NOTHING
+  if (isRunning) return failed('superseded-run')
   const mine = (runId += 1)
   const mineEpoch = epoch
-  try {
-    const dir = await ledgerDir($)
-    if (!dir) return
-    const ledger = (await loadLedger($, dir)) ?? emptyLedger(await $.clock.now(), await $.session.id(), rootCwd)
-    const messages = await $.session.messages()
-    const turns = Array.isArray(messages) && cursor > 0 && cursor <= messages.length ? messages.slice(cursor) : messages
-    if (!Array.isArray(turns) || turns.length === 0) return
-    const skill = await $.fs.read(`${$.plugin.root}/skills/session-handoff/SKILL.md`).then(String)
-    const reply = await askHandoffModel($, { effort: 'low', system: AUTO_SYSTEM, prompt: autoPrompt(skill, maxWords, ledger, transcriptText(turns, 150_000)), maxTokens: 4000, timeoutMs: 180_000 }).catch(() => null)
-    if (mine !== runId || mineEpoch !== epoch || !reply?.isAnswered) return
-    const update = parseUpdate(reply.text)
-    if (!update) return
-    const now = await $.clock.now()
-    // A reply with no usable names keeps the last good pair rather than wiping it, and the chain keeps the first topic it was given.
-    const names = { ...(update.names.this || update.names.next ? update.names : ledger.names), topic: ledger.names.topic || update.names.topic }
-    await saveLedger($, dir, { ...mergeDelta(ledger, update.delta, now), handoff: capWords(update.handoff, maxWords), handoffAt: now, names })
-    cursor = messages.length
-  } catch {
-    // A background update never shows an error; the next turn tries again.
-  }
+  const isMine = () => mine === runId && mineEpoch === epoch
+  const dir = await ledgerDir($)
+  if (!dir) return failed('no-dir')
+  const ledger = (await loadLedger($, dir)) ?? emptyLedger(await $.clock.now(), await $.session.id(), rootCwd)
+  const messages = await $.session.messages()
+  const turns = Array.isArray(messages) && cursor > 0 && cursor <= messages.length ? messages.slice(cursor) : messages
+  if (!Array.isArray(turns) || turns.length === 0) return NOTHING
+  const skill = await $.fs.read(`${$.plugin.root}/skills/session-handoff/SKILL.md`).then(String)
+  const reply = await askHandoffModel($, { effort: 'low', system: AUTO_SYSTEM, prompt: autoPrompt(skill, maxWords, ledger, transcriptText(turns, 150_000)), maxTokens: 8000, timeoutMs: 180_000 }).catch(() => null)
+  if (!isMine()) return failed('superseded-run')
+  if (!reply?.isAnswered) return failed('no-reply')
+  const update = parseUpdate(reply.text)
+  if (!update) return failed('unparsable')
+  const now = await $.clock.now()
+  // The call can take minutes, so the merge goes onto what is on disk now, not the copy read before it.
+  const fresh = (await loadLedger($, dir)) ?? ledger
+  if (!isMine()) return failed('superseded-run')
+  // A reply with no usable names keeps the last good pair rather than wiping it, and the chain keeps the first topic it was given.
+  const names = { ...(update.names.this || update.names.next ? update.names : fresh.names), topic: fresh.names.topic || update.names.topic }
+  const handoff = update.handoff ? { handoff: capWords(update.handoff, maxWords), handoffAt: now } : { handoff: fresh.handoff, handoffAt: fresh.handoffAt }
+  await saveLedger($, dir, { ...mergeDelta(fresh, update.delta, now), ...handoff, names })
+  cursor = messages.length
+  return { status: 'saved', delta: update.delta }
 }
 
 async function restoreFrom($: EngineInterface) {
   const dir = await ledgerDir($)
   const ledger = dir ? await loadLedger($, dir) : null
-  return ledger?.handoff ? restoreContext(ledger, mdOf(dir), undefined, await unfinishedRuns($, ledger, await $.session.id()), await $.clock.now()) : ''
+  return ledger?.handoff ? restoreContext(ledger, mdOf(dir), undefined, await unfinishedRuns($, ledger, await $.session.id()), await $.clock.now(), await archivePaths($, dir)) : ''
 }
 
 function showChoice($: EngineInterface, carry: Carry, goal: string, link: Link = NO_LINK, previous = '') {
@@ -992,7 +1081,7 @@ async function decideAfterClear($: EngineInterface, prompt: string) {
     await keepApplied($, [plan.next])
     if (plan.next) $.clock.after(0, () => void rename($, plan.next, text.renameFailed))
     showChoice($, 'carried', ledger.goal, plan, await reopenable($, clearedFrom))
-    return ledger.handoff ? restoreContext(ledger, mdOf(dir), undefined, await unfinishedRuns($, ledger, id), await $.clock.now()) : ''
+    return ledger.handoff ? restoreContext(ledger, mdOf(dir), undefined, await unfinishedRuns($, ledger, id), await $.clock.now(), await archivePaths($, dir)) : ''
   }
   held = chain
   chain = id
@@ -1012,6 +1101,25 @@ async function promptContext($: EngineInterface, prompt: string) {
   if (!inject) return ''
   inject = false
   return restoreFrom($)
+}
+
+// Ledger and archive lines that share words with a person's message, so a past decision reaches the reply without a search.
+async function recallContext($: EngineInterface, prompt: string) {
+  if (prompt.trimStart().startsWith('/')) return ''
+  const dir = await ledgerDir($)
+  const ledger = dir ? await loadLedger($, dir) : null
+  if (!ledger) return ''
+  const archived: string[] = []
+  for (const path of await archivePaths($, dir)) {
+    const body = String(await $.fs.read(path).catch(() => ''))
+    archived.push(...body.split('\n').filter(line => line.startsWith('- ')).map(line => line.slice(2)))
+  }
+  const live = new Set(ledgerLines(ledger))
+  const hits = recallLines(prompt, [...new Set([...live, ...archived])].filter(line => !recalled.has(line)))
+  hits.forEach(line => recalled.add(line))
+  // The mark goes on after matching, so its own words never score.
+  const shown = hits.map(line => (live.has(line) ? line : `${text.auto.archivedLine}${line}`))
+  return shown.length ? `${text.auto.recall}\n${shown.map(line => `- ${line}`).join('\n')}` : ''
 }
 
 // The card's switch: leave the carried chain for one of this session's own, or go back to the chain left behind. Neither file is touched beyond who it lists.
@@ -1396,6 +1504,13 @@ export const register: Register = (on, options) => {
   // Answered here, ahead of the permission check: the countdown at the turn's end is where the person can say no.
   on('tool.call', { tool: 'mcp__mod-wrap-up__handoff_now' }, async ($, e) => ({ result: await handoffNowAnswer($, e.agentId, e.continue_with) }))
 
+  // The answer is written after the call returns, so the ledger never delays or alters what the model reads.
+  on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
+    const out = await next(e)
+    if (autoOn && handedOff === null && !e.agentId) $.clock.after(0, () => void recordAnswers($, out).catch(() => undefined))
+    return out
+  })
+
   // session.start does not fire on /clear, session.end does: that is the cue to fill a waiting handoff.
   on('session.end', async ($, e, next) => {
     // What the ended session's bridge file still holds is delivered first, so the reset below has the last word.
@@ -1404,7 +1519,9 @@ export const register: Register = (on, options) => {
     epoch += 1
     turnsSince = 0
     cursor = 0
+    failedMarks = 0
     inject = false
+    recalled.clear()
     choice = null
     held = null
     requested = null
@@ -1459,7 +1576,9 @@ export const register: Register = (on, options) => {
     if (countdown) stopCountdown($)
     const cancelled = isCancelled ? text.auto.cancelled : ''
     isCancelled = false
-    const added = [await promptContext($, e.text).catch(() => ''), cancelled].filter(Boolean)
+    const restored = await promptContext($, e.text).catch(() => '')
+    const recall = restored ? '' : await recallContext($, e.text).catch(() => '')
+    const added = [restored, recall, cancelled].filter(Boolean)
 
     return next(added.length ? { ...e, context: [...(e.context ?? []), ...added] } : e)
   })

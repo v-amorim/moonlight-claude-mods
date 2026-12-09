@@ -2,7 +2,7 @@
 // Tests handoff prompt building, word clamping, thread parsing and the wrap-up band's drawing.
 import { expect, mock, test } from 'claude-code/testing'
 
-import { NAMES_RULE, THREADS_SYSTEM, buildPrompt, clampWords, compactNote, isFresh, parseNames, parseThreads, scopeNote, skillBody } from '../hooks/handoff'
+import { NAMES_RULE, THREADS_SYSTEM, buildPrompt, clampWords, compactNote, isFresh, parseNames, parseThreads, scopeNote, skillBody, transcriptText } from '../hooks/handoff'
 import { readJoin } from '../hooks/window'
 import { AUTO_SYSTEM } from '../hooks/ledger'
 import { CAPS, THEME } from '../hooks/theme'
@@ -191,6 +191,19 @@ test('an empty session stops before the clear and says why in a card, not the pi
   expect(await band.find({ type: 'Text', text: /hand off yet/ })).toBeUndefined()
   expect(await band.find({ key: 'wrap-up-entry' })).toBeDefined()
   await band.unmount()
+})
+
+test('the transcript shows an AskUserQuestion use with its questions and answer, capped at 600 characters, and still no output of other tools', () => {
+  const asked = { tool_use_id: 'q', tool: 'AskUserQuestion', input: { questions: [{ question: 'Which cache?' }, { question: 'Which region?' }] }, result: { answers: { 'Which cache?': 'Redis' } }, text: `User answered: Redis ${'x'.repeat(900)}` }
+  const bash = { tool_use_id: 'b', tool: 'Bash', input: { command: 'ls' }, result: { stdout: 'SECRET-OUTPUT' }, text: 'SECRET-OUTPUT' }
+  const text = transcriptText([{ role: 'assistant', text: 'Asking.', toolUses: [asked, bash] }])
+  expect(text).toContain('[AskUserQuestion: Which cache? | Which region?]')
+  expect(text).toContain('Answered: User answered: Redis x')
+  expect(text).not.toContain('x'.repeat(600))
+  expect(text).toContain('x'.repeat(500))
+  expect(text).toContain('[Bash: ls]')
+  expect(text).not.toContain('SECRET-OUTPUT')
+  expect(transcriptText([{ role: 'assistant', text: '', toolUses: [{ ...asked, result: undefined, text: 'User dismissed', isError: true }] }])).not.toContain('Answered:')
 })
 
 test('a resumed session with nothing to fork summarizes the transcript instead', async ($, on) => {

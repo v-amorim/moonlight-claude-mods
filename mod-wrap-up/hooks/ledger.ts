@@ -24,6 +24,8 @@ export type Ledger = {
   sessions: string[]
   // The folder the chain's first session started in; the next window opens there, so a session that started in a subfolder never moves the chain.
   root: string
+  // Session id to transcript path, the fallback to grep for what the ledger never recorded.
+  transcripts: Record<string, string>
   startedAt: number
   updatedAt: number
 }
@@ -41,9 +43,9 @@ export type Delta = {
   picks?: { family: string; pick: string }[]
 }
 
-export const emptyLedger = (now: number, sessionId: string, root = ''): Ledger => ({ version: 1, goal: '', runState: '', decisions: [], tasks: [], problems: [], ideas: [], picks: [], handoff: '', handoffAt: 0, names: { this: '', next: '', topic: '' }, sessions: sessionId ? [sessionId] : [], root, startedAt: now, updatedAt: now })
+export const emptyLedger = (now: number, sessionId: string, root = ''): Ledger => ({ version: 1, goal: '', runState: '', decisions: [], tasks: [], problems: [], ideas: [], picks: [], handoff: '', handoffAt: 0, names: { this: '', next: '', topic: '' }, sessions: sessionId ? [sessionId] : [], root, transcripts: {}, startedAt: now, updatedAt: now })
 
-const MAX_TEXT = 400
+const MAX_TEXT = 1200
 
 const clean = (value: unknown, max = MAX_TEXT) => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, max) : '')
 // Run state lists every repo path, branch and restart command, so it outgrows a single entry's cap
@@ -80,6 +82,7 @@ export function readLedger(raw: unknown): Ledger | null {
     names: { this: sessionName(data.names?.this), next: sessionName(data.names?.next), topic: topicName(data.names?.topic) },
     sessions: Array.isArray(data.sessions) ? data.sessions.filter((id: unknown) => typeof id === 'string') : [],
     root: typeof data.root === 'string' ? data.root : '',
+    transcripts: data.transcripts && typeof data.transcripts === 'object' && !Array.isArray(data.transcripts) ? Object.fromEntries(Object.entries(data.transcripts).filter((entry): entry is [string, string] => typeof entry[1] === 'string' && Boolean(entry[1]))) : {},
     updatedAt: Number(data.updatedAt) || 0,
   }
 }
@@ -126,21 +129,63 @@ export function mergeDelta(ledger: Ledger, delta: Delta, now: number): Ledger {
   return { ...ledger, goal: delta.goal || ledger.goal, runState: delta.runState || ledger.runState, decisions, tasks, problems, ideas, picks, updatedAt: now }
 }
 
-// An open task opened this long before the ledger's last update counts as dropped: it stays in the file but leaves the prompt, the restore and the pending paths.
-const STALE_MS = 7 * 86_400_000
+// Settled items leave the live ledger once they are this old; nothing unresolved ever leaves by age.
+const SETTLED_MS = 7 * 86_400_000
 
-const openTasks = (ledger: Ledger) => ledger.tasks.filter(item => item.status === 'open' && item.at >= ledger.updatedAt - STALE_MS)
+const openTasks = (ledger: Ledger) => ledger.tasks.filter(item => item.status === 'open')
 
-const staleTasks = (ledger: Ledger) => ledger.tasks.filter(item => item.status === 'open' && item.at < ledger.updatedAt - STALE_MS)
+const STOPWORDS = new Set(['that', 'this', 'with', 'from', 'have', 'were', 'will', 'what', 'when', 'where', 'which', 'there', 'their', 'them', 'then', 'than', 'they', 'into', 'about', 'should', 'would', 'could', 'been', 'also', 'only', 'just', 'more', 'some', 'each', 'does', 'make', 'your', 'para', 'como', 'mais', 'isso', 'esse', 'essa', 'este', 'esta', 'pelo', 'pela', 'quando', 'onde', 'qual', 'quais', 'porque', 'entao', 'ainda', 'sobre', 'depois', 'antes', 'cada', 'todo', 'toda', 'todos', 'tudo', 'mesmo', 'muito', 'fazer', 'pode', 'deve', 'seja', 'foram', 'estao', 'tambem', 'voce', 'nada', 'agora', 'aqui', 'isto', 'assim', 'entre', 'desde', 'temos', 'tenho'])
 
-// The newest entries are what an update can still change, and mergeDelta drops a repeat by text, so the older ones stay in the file and out of the prompt.
+// Words that can tie a message to a ledger line: case and accents folded, short words and stopwords out.
+export const tokensOf = (text: string) =>
+  new Set(text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').split(/[^\p{L}\p{N}]+/u).filter(word => word.length >= 4 && !STOPWORDS.has(word)))
+
+const shared = (words: Set<string>, text: string) => [...tokensOf(text)].filter(word => words.has(word))
+
+// The newest entries are what an update can still change, and mergeDelta drops a repeat by text, so the older ones stay in the file and out of the prompt unless the turns name them.
 const DIGEST_KEEP = 40
 
 const newest = <T>(items: T[]) => items.slice(-DIGEST_KEEP)
 
+// An older item comes along when it shares two words with the turns, so an update can still close or replace it.
+const withRecalled = <T extends { text: string }>(items: T[], words: Set<string>) =>
+  [...items.slice(0, -DIGEST_KEEP).filter(item => shared(words, item.text).length >= 2).slice(-DIGEST_KEEP), ...newest(items)]
+
 // The ledger as the model reads it: the record only, never the previous handoff text, so a handoff is never a rewrite of a handoff.
-export const digest = (ledger: Ledger) =>
-  JSON.stringify({ goal: ledger.goal, runState: ledger.runState, decisions: newest(liveDecisions(ledger)).map(({ id, text }) => ({ id, text })), tasks: newest(openTasks(ledger)).map(({ id, text }) => ({ id, text })), problems: newest(ledger.problems).map(({ id, problem, fix }) => ({ id, problem, fix })), ideas: newest(ledger.ideas).map(({ id, text, status, reason }) => ({ id, text, status, reason })), picks: newest(ledger.picks).map(({ id, family, pick }) => ({ id, family, pick })) })
+export const digest = (ledger: Ledger, turnsText = '') => {
+  const words = tokensOf(turnsText)
+  return JSON.stringify({ goal: ledger.goal, runState: ledger.runState, decisions: withRecalled(liveDecisions(ledger), words).map(({ id, text }) => ({ id, text })), tasks: withRecalled(openTasks(ledger), words).map(({ id, text }) => ({ id, text })), problems: newest(ledger.problems).map(({ id, problem, fix }) => ({ id, problem, fix })), ideas: newest(ledger.ideas).map(({ id, text, status, reason }) => ({ id, text, status, reason })), picks: newest(ledger.picks).map(({ id, family, pick }) => ({ id, family, pick })) })
+}
+
+const RECALL_LINES = 8
+const RECALL_WORDS = 150
+
+// Ledger lines a message may be asking about: two shared words, or one word rare enough to name a single topic.
+export function recallLines(prompt: string, lines: string[]) {
+  const words = tokensOf(prompt)
+  if (!words.size) return []
+  const hits = lines.map((line, at) => ({ line, at, words: shared(words, line) }))
+  const spread = new Map<string, number>()
+  for (const hit of hits) for (const word of hit.words) spread.set(word, (spread.get(word) ?? 0) + 1)
+  const rarity = (hit: { words: string[] }) => hit.words.reduce((sum, word) => sum + 1 / spread.get(word)!, 0)
+  const ranked = hits
+    .filter(hit => hit.words.length >= 2 || (hit.words.length === 1 && spread.get(hit.words[0]!)! <= 3))
+    .sort((a, b) => b.words.length - a.words.length || rarity(b) - rarity(a) || a.at - b.at)
+  const kept: string[] = []
+  let used = 0
+  for (const { line } of ranked) {
+    if (kept.length >= RECALL_LINES) break
+    const own = wordCount(line)
+    if (used + own <= RECALL_WORDS) {
+      kept.push(line)
+      used += own
+    } else if (!kept.length) {
+      kept.push(capWords(line, RECALL_WORDS))
+      used = RECALL_WORDS
+    }
+  }
+  return kept
+}
 
 export const AUTO_SYSTEM = [
   'You keep the record of a coding session and write its handoff.',
@@ -150,13 +195,13 @@ export const AUTO_SYSTEM = [
 ].join(' ')
 
 const SCHEMA = [
-  '{ "delta": { "goal": "only if it changed, else leave out", "runState": "only if it changed, else leave out; the full list each time: every repo or folder the work happens in as an absolute path with its branch, every plan or progress file as an absolute path, and how to start or restart what runs (the recipe or command, from which folder)", "decisions": ["each new decision, with its reason"], "superseded": [ { "id": "an id from the ledger", "by": "the decision that replaces it" } ], "opened": ["each new task"], "done": ["ids of ledger tasks now finished"], "problems": [ { "problem": "what broke or what the assistant got wrong", "fix": "the fix or lesson, empty while open" } ], "ideas": [ { "text": "an option weighed and not taken", "status": "parked or rejected", "reason": "why" } ], "picks": [ { "family": "the pick board family", "pick": "the pick line, verbatim" } ] }, "handoff": "the handoff text", "names": { "topic": "the subject every session of this work shares", "this": "name for this session", "next": "name for the next session" } }',
+  '{ "delta": { "goal": "only if it changed, else leave out", "runState": "only if it changed, else leave out; the full list each time: every repo or folder the work happens in as an absolute path with its branch, every plan or progress file as an absolute path, and how to start or restart what runs (the recipe or command, from which folder)", "decisions": ["each new decision with its reason, one decision per entry"], "superseded": [ { "id": "an id from the ledger", "by": "the decision that replaces it" } ], "opened": ["each new task"], "done": ["ids of ledger tasks now finished"], "problems": [ { "problem": "what broke or what the assistant got wrong", "fix": "the fix or lesson, empty while open" } ], "ideas": [ { "text": "an option weighed and not taken", "status": "parked or rejected", "reason": "why" } ], "picks": [ { "family": "the pick board family", "pick": "the pick line, verbatim" } ] }, "handoff": "the handoff text", "names": { "topic": "the subject every session of this work shares", "this": "name for this session", "next": "name for the next session" } }',
 ].join('\n')
 
 // Ledger plus the turns since the last handoff; the skill's template shapes the handoff field.
 export const autoPrompt = (skillText: string, words: number, ledger: Ledger, turns: string) =>
   [
-    `<ledger>\n${digest(ledger)}\n</ledger>`,
+    `<ledger>\n${digest(ledger, turns)}\n</ledger>`,
     `<turns>\n${turns}\n</turns>`,
     '',
     'First list what the turns changed in the ledger: new decisions, decisions they replace, tasks opened or finished, problems faced and their fix or lesson (what broke, what the assistant got wrong), ideas parked or rejected, pick-board results, and the goal or run state if either moved. Leave the ledger alone where the turns say nothing.',
@@ -183,8 +228,9 @@ export function parseUpdate(reply: string): Update | null {
     return null
   }
   const handoff = typeof raw?.handoff === 'string' ? raw.handoff.trim() : ''
-  if (!handoff) return null
-  const delta = raw?.delta ?? {}
+  const isDelta = raw?.delta !== null && typeof raw?.delta === 'object'
+  if (!handoff && !isDelta) return null
+  const delta = isDelta ? raw.delta : {}
   const superseded = (Array.isArray(delta.superseded) ? delta.superseded : []).map((item: any) => ({ id: clean(item?.id), by: clean(item?.by) })).filter((item: { id: string }) => item.id)
   const each = (value: unknown): any[] => (Array.isArray(value) ? value.filter(item => item && typeof item === 'object') : [])
   const problems = each(delta.problems).map(item => ({ problem: clean(item.problem), fix: clean(item.fix) })).filter(item => item.problem)
@@ -288,6 +334,7 @@ export function mergeFragments(fragments: Ledger[]): Ledger {
       if (!merged.picks.some(own => same(own.family, item.family) && same(own.pick, item.pick))) merged.picks.push({ ...item, id: `k${merged.picks.length + 1}` })
     }
     for (const id of fragment.sessions) if (!merged.sessions.includes(id)) merged.sessions.push(id)
+    Object.assign(merged.transcripts, fragment.transcripts)
   }
   const handoffFrom = [...ordered].reverse().find(item => item.handoff)
   const namesFrom = [...ordered].reverse().find(item => item.names.this || item.names.next)
@@ -311,41 +358,50 @@ const lines = (items: string[]) => (items.length ? items.map(line => `- ${line}`
 
 const liveDecisions = (ledger: Ledger) => ledger.decisions.filter(item => !item.supersededBy)
 
+// One id-prefixed line per live item, in the shapes the md prints.
+const sectionsOf = (ledger: Ledger) => ({
+  open: openTasks(ledger).map(item => `${item.id} ${item.text}`),
+  decisions: [...liveDecisions(ledger).map(item => `${item.id} ${item.text}`), ...ledger.decisions.filter(item => item.supersededBy).map(item => `${item.id} superseded: ${item.text} | replaced by: ${item.supersededBy}`)],
+  problems: ledger.problems.map(item => `${item.id} ${item.problem} | fix: ${item.fix || 'open'}`),
+  ideas: ledger.ideas.map(item => `${item.id} ${item.status}: ${item.text} | reason: ${item.reason || 'none'}`),
+  picks: ledger.picks.map(item => `${item.id} ${item.pick}`),
+  done: ledger.tasks.filter(item => item.status === 'done').map(item => `${item.id} ${item.text}`),
+})
+
+export const ledgerLines = (ledger: Ledger) => Object.values(sectionsOf(ledger)).flat()
+
 // The ledger as a file for the model to read: deterministic, one id-prefixed line per item, never the handoff prose.
 export function ledgerMarkdown(ledger: Ledger) {
-  const decisions = liveDecisions(ledger).map(item => `${item.id} ${item.text}`)
-  const replaced = ledger.decisions.filter(item => item.supersededBy).map(item => `${item.id} superseded: ${item.text} | replaced by: ${item.supersededBy}`)
-  const stale = staleTasks(ledger)
+  const sections = sectionsOf(ledger)
   return [
     `## Goal\n${ledger.goal || 'none'}`,
     `## Run state\n${ledger.runState || 'none'}`,
-    `## Open tasks\n${lines(openTasks(ledger).map(item => `${item.id} ${item.text}`))}`,
-    `## Decisions\n${lines([...decisions, ...replaced])}`,
-    `## Problems and fixes\n${lines(ledger.problems.map(item => `${item.id} ${item.problem} | fix: ${item.fix || 'open'}`))}`,
-    `## Ideas parked or rejected\n${lines(ledger.ideas.map(item => `${item.id} ${item.status}: ${item.text} | reason: ${item.reason || 'none'}`))}`,
-    `## Picks\n${lines(ledger.picks.map(item => `${item.id} ${item.pick}`))}`,
-    `## Done tasks\n${lines(ledger.tasks.filter(item => item.status === 'done').map(item => `${item.id} ${item.text}`))}`,
-    ...(stale.length ? [`## Stale open tasks (opened over 7 days before the last update, left out as dropped)\n${lines(stale.map(item => `${item.id} ${item.text}`))}`] : []),
+    `## Open tasks\n${lines(sections.open)}`,
+    `## Decisions\n${lines(sections.decisions)}`,
+    `## Problems and fixes\n${lines(sections.problems)}`,
+    `## Ideas parked or rejected\n${lines(sections.ideas)}`,
+    `## Picks\n${lines(sections.picks)}`,
+    `## Done tasks\n${lines(sections.done)}`,
     `## Sessions\n${ledger.sessions.join(', ') || 'none'}`,
+    `## Transcripts\n${lines(Object.entries(ledger.transcripts).map(([id, path]) => `${id}: ${path}`))}`,
   ].join('\n\n') + '\n'
 }
 
-export type Archived = Pick<Ledger, 'decisions' | 'tasks' | 'problems' | 'ideas' | 'picks'>
+export type Archived = Pick<Ledger, 'decisions' | 'tasks' | 'problems' | 'ideas'>
 
-// Done tasks and superseded decisions leave the live ledger at once; everything else settled leaves once it is a week old. Open problems and parked ideas stay, since nothing settles them.
+// Only settled items leave: done tasks and superseded decisions at once, fixed problems and rejected ideas once a week old.
 export function archiveLedger(ledger: Ledger): { live: Ledger; gone: Archived | null } {
-  const isOld = (item: { at: number }) => item.at < ledger.updatedAt - STALE_MS
+  const isOld = (item: { at: number }) => item.at < ledger.updatedAt - SETTLED_MS
   const gone: Archived = {
-    decisions: ledger.decisions.filter(item => Boolean(item.supersededBy) || isOld(item)),
-    tasks: ledger.tasks.filter(item => item.status === 'done' || isOld(item)),
+    decisions: ledger.decisions.filter(item => Boolean(item.supersededBy)),
+    tasks: ledger.tasks.filter(item => item.status === 'done'),
     problems: ledger.problems.filter(item => Boolean(item.fix) && isOld(item)),
     ideas: ledger.ideas.filter(item => item.status === 'rejected' && isOld(item)),
-    picks: ledger.picks.filter(isOld),
   }
   const out = new Set<object>(Object.values(gone).flat())
   if (!out.size) return { live: ledger, gone: null }
   const keep = <T extends object>(items: T[]) => items.filter(item => !out.has(item))
-  return { live: { ...ledger, decisions: keep(ledger.decisions), tasks: keep(ledger.tasks), problems: keep(ledger.problems), ideas: keep(ledger.ideas), picks: keep(ledger.picks) }, gone }
+  return { live: { ...ledger, decisions: keep(ledger.decisions), tasks: keep(ledger.tasks), problems: keep(ledger.problems), ideas: keep(ledger.ideas) }, gone }
 }
 
 // One block appended to the chain's archive file per handoff, in the live markdown's line shapes.
@@ -353,13 +409,10 @@ export function archiveMarkdown(gone: Archived, at: number) {
   const part = (head: string, items: string[]) => (items.length ? [`### ${head}\n${lines(items)}`] : [])
   return [
     `## Archived ${new Date(at).toISOString()}`,
-    ...part('Done tasks', gone.tasks.filter(item => item.status === 'done').map(item => `${item.id} ${item.text}`)),
-    ...part('Stale open tasks', gone.tasks.filter(item => item.status === 'open').map(item => `${item.id} ${item.text}`)),
-    ...part('Superseded decisions', gone.decisions.filter(item => item.supersededBy).map(item => `${item.id} ${item.text} | replaced by: ${item.supersededBy}`)),
-    ...part('Decisions in force', gone.decisions.filter(item => !item.supersededBy).map(item => `${item.id} ${item.text}`)),
+    ...part('Done tasks', gone.tasks.map(item => `${item.id} ${item.text}`)),
+    ...part('Superseded decisions', gone.decisions.map(item => `${item.id} ${item.text} | replaced by: ${item.supersededBy}`)),
     ...part('Problems and fixes', gone.problems.map(item => `${item.id} ${item.problem} | fix: ${item.fix}`)),
     ...part('Rejected ideas', gone.ideas.map(item => `${item.id} ${item.text} | reason: ${item.reason || 'none'}`)),
-    ...part('Picks', gone.picks.map(item => `${item.id} ${item.pick}`)),
   ].join('\n\n') + '\n\n'
 }
 
@@ -430,25 +483,32 @@ const olderRunsLine = (older: GatesRun[]) =>
   older.length ? `${plural(older.length, 'older gates run')} ${older.length === 1 ? 'is' : 'are'} unfinished under ${older[0]!.dir.replace(/\/[^/]+\/[^/]+$/, '')}; adopt one only if the work touches it.` : ''
 
 // What the next prompt carries after a compaction or a carried clear, stated as facts: the handoff, then open tasks and live decisions inlined up to a word cap.
-export function restoreContext(ledger: Ledger, mdPath: string, cap = RESTORE_WORDS, runs: GatesRun[] = [], now = Date.now()) {
-  const skipped: string[] = []
-  let used = 0
-  // Once one item misses the cap every later one is only counted, so the shown lines are always a prefix.
-  const take = (items: { id: string; text: string }[]) => {
+export function restoreContext(ledger: Ledger, mdPath: string, cap = RESTORE_WORDS, runs: GatesRun[] = [], now = Date.now(), archives: string[] = [], transcripts: string[] = Object.values(ledger.transcripts)) {
+  let skipped = 0
+  // Once one item misses its budget every later one is only counted, so each list shows a prefix.
+  const take = (items: { id: string; text: string }[], budget: number) => {
     const shown: string[] = []
+    let used = 0
+    let isFull = false
     for (const item of items) {
       const line = `- ${item.id} ${item.text}`
-      if (skipped.length || used + wordCount(line) > cap) skipped.push(item.id)
-      else {
+      if (!isFull && used + wordCount(line) <= budget) {
         used += wordCount(line)
         shown.push(line)
+      } else {
+        isFull = true
+        skipped += 1
       }
     }
-    return items.length ? shown.join('\n') || '(none shown, see the count below)' : 'none'
+    return { used, text: items.length ? shown.join('\n') || '(none shown, see the count below)' : 'none' }
   }
-  const taskLines = take(openTasks(ledger))
-  const decisionLines = take(liveDecisions(ledger))
-  const dropped = staleTasks(ledger).length
+  const tasks = [...openTasks(ledger)].reverse()
+  const decisions = [...liveDecisions(ledger)].reverse()
+  // Decisions keep about a third of the cap; whatever either list leaves unused flows to the other.
+  const decisionNeed = decisions.reduce((sum, item) => sum + wordCount(`- ${item.id} ${item.text}`), 0)
+  const taskPart = take(tasks, cap - Math.min(decisionNeed, Math.floor(cap / 3)))
+  const decisionLines = take(decisions, cap - taskPart.used).text
+  const taskLines = taskPart.text
   const isFresh = (run: GatesRun) => now - run.mtime <= GATES_FRESH_MS
   return [
     `Earlier in this work, a handoff was written:\n${ledger.handoff}`,
@@ -456,8 +516,9 @@ export function restoreContext(ledger: Ledger, mdPath: string, cap = RESTORE_WOR
     olderRunsLine(runs.filter(run => !isFresh(run))),
     `Open tasks, from the ledger:\n${taskLines}`,
     `Decisions in force, from the ledger:\n${decisionLines}`,
-    skipped.length ? `${skipped.length} more ${skipped.length === 1 ? 'open task or decision is' : 'open tasks and decisions are'} in ${mdPath}, not shown here.` : '',
-    `The ledger also holds ${plural(ledger.problems.length, 'problem')}, ${plural(ledger.ideas.length, 'idea')}, ${plural(ledger.picks.length, 'pick')}, not shown here.${dropped ? ` ${plural(dropped, 'open task')} from over 7 days before the last update count as dropped and are listed last in the file.` : ''} Before proposing an option, changing a look, retrying a fix or answering what is next, search ${mdPath} for the topic with Grep and read only the matching lines. The ledger beats this handoff when they disagree.`,
+    skipped ? `${skipped} more ${skipped === 1 ? 'open task or decision is' : 'open tasks and decisions are'} in ${mdPath}, not shown here.` : '',
+    `The ledger also holds ${plural(ledger.problems.length, 'problem')}, ${plural(ledger.ideas.length, 'idea')}, ${plural(ledger.picks.length, 'pick')}, not shown here. Before proposing an option, changing a look, retrying a fix or answering what is next, search ${mdPath} for the topic with Grep and read only the matching lines.${archives.length ? ` Done tasks, replaced decisions and settled items moved out of it are in ${archives.join(', ')}; search those too.` : ''} The ledger beats this handoff when they disagree.`,
+    transcripts.length ? `Before saying something was never decided or never discussed, grep the earlier session transcripts of this work: ${transcripts.join(', ')}.` : '',
     'Ids such as t5 or d12 are the ledger\'s own labels and mean nothing to the person. In replies, name each item in plain words and never cite its id.',
   ]
     .filter(Boolean)

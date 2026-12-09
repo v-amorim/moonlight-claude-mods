@@ -27,17 +27,32 @@ export const isFresh = (pending: unknown, now: number): pending is Pending => {
   return typeof item?.text === 'string' && item.text !== '' && typeof item.at === 'number' && now - item.at < PENDING_MAX_AGE_MS
 }
 
-type Message = { role: string; text: string; toolUses?: { tool: string; input: Record<string, unknown> }[] }
+type ToolUse = { tool: string; input: Record<string, unknown>; result?: unknown; text?: string; isError?: true }
+type Message = { role: string; text: string; toolUses?: ToolUse[] }
 
 const TOOL_KEYS = ['file_path', 'command', 'pattern', 'description', 'url', 'skill']
 
-const toolLine = (use: { tool: string; input: Record<string, unknown> }) => {
+const oneLine = (value: string) => value.replace(/\s+/g, ' ').trim()
+
+const ASK_TOOL = 'AskUserQuestion'
+
+const questionsOf = (input: Record<string, unknown>) =>
+  (Array.isArray(input?.questions) ? input.questions : []).map(item => (item as { question?: unknown })?.question).filter((item): item is string => typeof item === 'string').map(oneLine)
+
+// A question's answer is a decision the person made, so it is the one tool output the summary keeps.
+const askLine = (use: ToolUse) => {
+  const answer = typeof use.text === 'string' && !use.isError ? oneLine(use.text).slice(0, 600) : ''
+  return `[${use.tool}: ${questionsOf(use.input).join(' | ').slice(0, 600)}]${answer ? `\nAnswered: ${answer}` : ''}`
+}
+
+const toolLine = (use: ToolUse) => {
+  if (use.tool === ASK_TOOL) return askLine(use)
   const key = TOOL_KEYS.find(name => typeof use.input?.[name] === 'string')
   const detail = key ? String(use.input[key]).replace(/\s+/g, ' ').slice(0, 200) : ''
   return `[${use.tool}${detail ? `: ${detail}` : ''}]`
 }
 
-// After a resume the fork has nothing to send, so the summary reads the transcript instead: text and tool calls, no tool output, newest kept.
+// After a resume the fork has nothing to send, so the summary reads the transcript instead: text and tool calls, no tool output but answers, newest kept.
 export const transcriptText = (messages: Message[], maxChars = 400_000) => {
   const lines = messages.map(message => {
     const tools = (message.toolUses ?? []).map(toolLine).join('\n')
