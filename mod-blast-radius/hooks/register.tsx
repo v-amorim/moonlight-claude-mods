@@ -50,7 +50,6 @@ const WAIT_CHIP = 'blast-wait'
 
 // The AFK pass ends at afkUntil (Infinity: never, 0: off); afkRan holds what ran with no card during it.
 const AFK_CHIP = 'blast-afk'
-const AFK_RAN_CHIP = 'blast-afk-ran'
 const AFK_MINUTES = [15, 30, 60]
 const AFK_RAN_MAX = 50
 // During a pass, how long a command that always waits keeps its card up before it falls to the chip.
@@ -1102,14 +1101,14 @@ async function afkCommand($: EngineInterface, word: string, isPerson: boolean) {
 
 // A click on the AFK pill or the ran chip; false when the id is neither.
 async function heardAfk($: EngineInterface, id: string) {
-  if (id === AFK_RAN_CHIP) {
+  if (!id.startsWith(`${AFK_CHIP}-`)) return id === AFK_CHIP
+  const word = id.slice(AFK_CHIP.length + 1)
+  if (word === 'clear') {
     afkRan = []
     keepAfk($)
     $.ui.invalidate('ui.render')
     return true
   }
-  if (!id.startsWith(`${AFK_CHIP}-`)) return id === AFK_CHIP
-  const word = id.slice(AFK_CHIP.length + 1)
   if (word !== 'open') toast($, await afkCommand($, word, true))
   return true
 }
@@ -1155,18 +1154,19 @@ function afkReadouts({ Box, Client, Text }: Pick<Elements, 'Box' | 'Client' | 'T
     return [pillOf({ id: AFK_CHIP, label, options, mode: null, bg: THEME.surface3, nerd: look.nerd, isIdle: true, still, tips, lead, leadColor: THEME.alert, icon: lead, cells: 2 + choiceCells(label, look.nerd), ...fold })]
   }
   const lengths = AFK_MINUTES.map(n => ({ id: `${AFK_CHIP}-${n}`, label: fill(text.afk.minutes, { n }) }))
+  const ran = afkRan.length
+  const clear = ran === 0 ? [] : [{ id: `${AFK_CHIP}-clear`, label: fill(ran === 1 ? text.afk.clear.one : text.afk.clear.many, { n: ran }) }]
+  const head = ran === 0 ? text.afk.tipOffHead : fill(text.afk.ranTip, { n: ran, command: oneLine(afkRan[ran - 1]!) })
   const tips = [
-    { glyph: lead, label: text.afk.offLabel, text: text.afk.tipOffHead },
+    { glyph: lead, label: text.afk.offLabel, text: head },
     ...lengths.map(each => ({ glyph: lead, label: each.label, text: fill(text.afk.tipStart, { time: each.label }) })),
     { glyph: lead, label: text.afk.forever, text: text.afk.tipStartForever },
+    ...clear.map(each => ({ glyph: lead, label: each.label, text: fill(text.afk.tipClear, { n: ran }) })),
   ]
-  // The caps on Nerd, a space and the glyph, then the head's one trailing space.
-  const off = pillOf({ id: AFK_CHIP, label: '', options: [...lengths, { id: `${AFK_CHIP}-inf`, label: text.afk.forever }], mode: null, bg: THEME.surface3, nerd: look.nerd, isIdle: true, still, tips, lead, leadColor: AFK_OFF_COLOR, cells: (look.nerd ? 2 : 0) + 3 })
-  if (afkRan.length === 0) return [off]
-  const label = fill(afkRan.length === 1 ? text.afk.ran.one : text.afk.ran.many, { n: afkRan.length })
-  const tip = { glyph: bare(look.glyph.ok), label, text: fill(text.afk.ranTip, { command: oneLine(afkRan[afkRan.length - 1]!) }) }
-  const props = { id: AFK_RAN_CHIP, label: labels === 'never' ? String(afkRan.length) : label, isOpen: true, bg: THEME.surface3, color: THEME.muted, lead: look.glyph.ok, leadColor: THEME.good, nerd: look.nerd, still, tip, ...(labels === 'never' ? {} : { compact: false }) } satisfies EntryProps
-  return [off, pill({ Box, Text }, look.nerd, THEME.surface3, <Client key={AFK_RAN_CHIP} module="./entry.tsx" height={1} props={props} />, `${AFK_RAN_CHIP}-pill`)]
+  const count = ran === 0 ? undefined : { glyph: bare(look.glyph.ok), glyphColor: THEME.good, text: String(ran) }
+  // The caps on Nerd, a space and the glyph, then the count's space, glyph and digits, then the head's one trailing space.
+  const cells = (look.nerd ? 2 : 0) + 3 + (count ? 1 + [...count.glyph].length + count.text.length : 0)
+  return [pillOf({ id: AFK_CHIP, label: '', options: [...lengths, { id: `${AFK_CHIP}-inf`, label: text.afk.forever }, ...clear], mode: null, bg: THEME.surface3, nerd: look.nerd, isIdle: true, still, tips, lead, leadColor: AFK_OFF_COLOR, cells, ...(count ? { count } : {}) })]
 }
 
 // PowerShell and Monitor run shell commands too, so they pass the same checks; only Bash's rm is rewritten to the bin.

@@ -386,28 +386,69 @@ test('afk pill: a click mod-menu relays from the shared row reaches the pass, so
 
 // ---- The end ----
 
-test('afk expiry: the pass ends on time, holds come back, and a ran chip counts what ran until clicked', SAFE, async ($, on) => {
+const passAndRun = async ($: any, on: any, count: number) => {
   const { seen, clock } = world(on)
   await typed($, 'pass 15')
-  await $.tool.call({ tool: 'Bash', command: 'rm -rf build' })
-  await $.tool.call({ tool: 'Bash', command: 'rm a.txt' })
+  for (let i = 0; i < count; i++) await $.tool.call({ tool: 'Bash', command: `rm f${i}.txt` })
   await clock.advance(15 * MINUTE)
   await sleep(20)
-  expect(seen.toasts).toContain(text.afk.ended)
+  return { seen, clock }
+}
 
+for (const icons of ['safe', 'nerd']) {
+  test(`afk expiry (${icons}): the pass ends on time, holds come back, and the pill counts what ran`, { options: { icons } }, async ($, on) => {
+    const { seen } = await passAndRun($, on, 2)
+    expect(seen.toasts).toContain(text.afk.ended)
+
+    const band = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
+    const pill = await wordsOf(band, 'blast-afk')
+    expect(pill).toContain('2')
+    expect(pill).not.toContain('ran')
+    expect(await band.find({ key: 'blast-afk-ran' })).toBeUndefined()
+
+    const call = $.tool.call({ tool: 'Bash', command: 'rm -rf dist' })
+    expect(await settles(call)).toBe(false)
+    await band.pointer({ type: 'down', x: 1, y: 0, button: 'left', in: 'blast-run' })
+    await call
+    expect(seen.ran).toEqual(['rm f0.txt', 'rm f1.txt', 'rm -rf dist'])
+    await band.unmount()
+  })
+
+  test(`afk pill (${icons}): the Clear item shows only with a count, and a tip names the count`, { options: { icons } }, async ($, on) => {
+    await passAndRun($, on, 3)
+    const band = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
+    await band.pointer({ type: 'move', x: 2, y: 0, in: 'blast-afk' })
+    await band.redraw()
+    expect(await wordsOf(band, 'blast-afk')).toContain(fill3(text.afk.clear.many))
+    await band.unmount()
+  })
+}
+
+const fill3 = (template: string) => template.replace('{n}', '3')
+
+test('afk pill: choosing Clear empties the count, and with no count the item is gone', SAFE, async ($, on) => {
+  await passAndRun($, on, 2)
+  const band = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
+  await band.pointer({ type: 'move', x: 2, y: 0, in: 'blast-afk' })
+  await band.redraw()
+  expect(await wordsOf(band, 'blast-afk')).toContain('Clear 2 ran')
+  await band.pointer({ type: 'move', x: 35, y: 0, in: 'blast-afk' })
+  await band.pointer({ type: 'down', x: 35, y: 0, button: 'left', in: 'blast-afk' })
+  await sleep(30)
+  await band.pointer({ type: 'move', x: 2, y: 0, in: 'blast-afk' })
+  await band.redraw()
+  expect(await wordsOf(band, 'blast-afk')).not.toContain('Clear')
+  await band.pointer({ type: 'leave', x: 0, y: 0, in: 'blast-afk' })
+  await band.redraw()
+  expect(await wordsOf(band, 'blast-afk')).toBe(OFF)
+  await band.unmount()
+})
+
+test('afk pill: starting a new pass clears the count', SAFE, async ($, on) => {
+  await passAndRun($, on, 2)
+  await typed($, 'pass 30')
+  await typed($, 'pass off')
   const band = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
   expect(await wordsOf(band, 'blast-afk')).toBe(OFF)
-  expect(await wordsOf(band, 'blast-afk-ran')).toContain('2 ran without a card')
-
-  const call = $.tool.call({ tool: 'Bash', command: 'rm -rf dist' })
-  expect(await settles(call)).toBe(false)
-  await band.pointer({ type: 'down', x: 1, y: 0, button: 'left', in: 'blast-run' })
-  await call
-  expect(seen.ran).toEqual(['rm -rf build', 'rm a.txt', 'rm -rf dist'])
-
-  await band.pointer({ type: 'down', x: 1, y: 0, button: 'left', in: 'blast-afk-ran' })
-  await sleep(20)
-  await band.redraw()
-  expect(await band.find({ key: 'blast-afk-ran' })).toBeUndefined()
   await band.unmount()
 })
