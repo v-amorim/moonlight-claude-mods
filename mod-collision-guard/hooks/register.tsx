@@ -369,7 +369,8 @@ export const register: Register = (on, options) => {
   still = options.animations === false
   toasts.isStill = still
   // Cards in the band; Claude Code's own toast box is narrow and cuts long text.
-  on('ui.toast', async ($, e) => {
+  on('ui.toast', async ($, e, next) => {
+    if (next.origin.plugin !== 'mod-collision-guard') return next(e)
     const id = toasts.add(e.text)
     $.ui.invalidate('ui.render')
     $.clock.after(e.timeoutMs ?? TOAST_MS, () => {

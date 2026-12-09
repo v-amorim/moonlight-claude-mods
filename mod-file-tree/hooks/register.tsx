@@ -676,7 +676,8 @@ export const register: Register = (on, options) => {
   still = options.animations === false
   toasts.isStill = still
   // This mod's toasts draw as cards in the band; Claude Code's own box is narrow and cuts them.
-  on('ui.toast', async ($, e) => {
+  on('ui.toast', async ($, e, next) => {
+    if (next.origin.plugin !== 'mod-file-tree') return next(e)
     const id = toasts.add(e.text)
     $.ui.invalidate('ui.render')
     $.clock.after(e.timeoutMs ?? TOAST_MS, () => {
