@@ -65,14 +65,15 @@ test('a handoff fork adds its usage to spend.json under today and the session mo
   await band.unmount()
 })
 
-test('a capped call counts under its model and cap, splitting replies that hit or pass the cap', () => {
+test('a capped call counts under its model and cap, by output band and empty reply', () => {
   const now = Date.UTC(2026, 11, 10)
   let file: unknown = null
-  for (const output of [40, 100, 130]) file = withCall(file, 'sonnet', { output_tokens: output }, now, 100)
+  for (const output of [40, 70, 100, 130, 300, 500]) file = withCall(file, 'sonnet', { output_tokens: output }, now, 100, output === 500)
   file = withCall(file, 'sonnet', { output_tokens: 70 }, now)
   const parsed = JSON.parse(JSON.stringify(file))
-  expect(parsed.capped['2026-12-10']).toEqual({ 'sonnet cap 100': { calls: 3, output: 270, max: 130, atCap: 1, overCap: 1 } })
-  expect(parsed.days['2026-12-10'].sonnet.calls).toBe(4)
+  const bands = { '<0.5': 1, '0.5-1': 1, '1': 1, '1-2': 1, '2-4': 1, '>4': 1 }
+  expect(parsed.capped['2026-12-10']).toEqual({ 'sonnet cap 100': { calls: 6, output: 1140, max: 500, empty: 1, bands } })
+  expect(parsed.days['2026-12-10'].sonnet.calls).toBe(7)
 })
 
 test('a write that fails is ignored and the handoff still fills', async ($, on) => {

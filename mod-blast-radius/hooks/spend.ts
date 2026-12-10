@@ -7,12 +7,27 @@ const KEEP_DAYS = 30
 const DAY_MS = 86_400_000
 
 type Counts = { calls: number; input: number; output: number; cacheRead: number; cacheWrite: number }
-// One bucket per model and maxTokens: a reply whose output reaches the cap was cut short.
-type CapCounts = { calls: number; output: number; max: number; atCap: number; overCap: number }
+// One bucket per model and maxTokens. The result names no stop reason and output can pass maxTokens, so a cut-off shows as a pile-up in one band or as an empty reply.
+type CapCounts = { calls: number; output: number; max: number; empty: number; bands: Record<Band, number> }
 type SpendFile = { days: Record<string, Record<string, Counts>>; capped: Record<string, Record<string, CapCounts>> }
+
+// Output as a multiple of the cap.
+const BANDS = ['<0.5', '0.5-1', '1', '1-2', '2-4', '>4'] as const
+type Band = (typeof BANDS)[number]
 
 const count = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0)
 const dayKey = (ms: number) => new Date(ms).toISOString().slice(0, 10)
+
+function bandOf(output: number, cap: number): Band {
+  if (output === cap) return '1'
+  const ratio = output / cap
+  return ratio < 0.5 ? '<0.5' : ratio < 1 ? '0.5-1' : ratio <= 2 ? '1-2' : ratio <= 4 ? '2-4' : '>4'
+}
+
+function readBands(raw: unknown) {
+  const source = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+  return Object.fromEntries(BANDS.map(band => [band, count(source[band])])) as Record<Band, number>
+}
 
 function recent<T>(source: unknown, oldest: string, read: (c: Record<string, unknown>) => T) {
   const days: Record<string, Record<string, T>> = {}
@@ -28,11 +43,11 @@ function recent<T>(source: unknown, oldest: string, read: (c: Record<string, unk
 }
 
 // Reads what is there, keeps only well-formed buckets from the last KEEP_DAYS days, and adds one call.
-export function withCall(raw: unknown, model: string, usage: Partial<ModelUsage> | undefined, now: number, cap?: number): SpendFile {
+export function withCall(raw: unknown, model: string, usage: Partial<ModelUsage> | undefined, now: number, cap?: number, isEmpty = false): SpendFile {
   const oldest = dayKey(now - (KEEP_DAYS - 1) * DAY_MS)
   const file = raw && typeof raw === 'object' ? (raw as { days?: unknown; capped?: unknown }) : {}
   const days = recent(file.days, oldest, c => ({ calls: count(c.calls), input: count(c.input), output: count(c.output), cacheRead: count(c.cacheRead), cacheWrite: count(c.cacheWrite) }))
-  const capped = recent(file.capped, oldest, c => ({ calls: count(c.calls), output: count(c.output), max: count(c.max), atCap: count(c.atCap), overCap: count(c.overCap) }))
+  const capped = recent(file.capped, oldest, c => ({ calls: count(c.calls), output: count(c.output), max: count(c.max), empty: count(c.empty), bands: readBands(c.bands) }))
   const today = (days[dayKey(now)] ??= {})
   const was = (today[model] ??= { calls: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 })
   const output = count(usage?.output_tokens)
@@ -42,12 +57,12 @@ export function withCall(raw: unknown, model: string, usage: Partial<ModelUsage>
   was.cacheRead += count(usage?.cache_read_input_tokens)
   was.cacheWrite += count(usage?.cache_creation_input_tokens)
   if (count(cap)) {
-    const bucket = ((capped[dayKey(now)] ??= {})[`${model} cap ${count(cap)}`] ??= { calls: 0, output: 0, max: 0, atCap: 0, overCap: 0 })
+    const bucket = ((capped[dayKey(now)] ??= {})[`${model} cap ${count(cap)}`] ??= { calls: 0, output: 0, max: 0, empty: 0, bands: readBands(null) })
     bucket.calls += 1
     bucket.output += output
     bucket.max = Math.max(bucket.max, output)
-    if (output === count(cap)) bucket.atCap += 1
-    if (output > count(cap)) bucket.overCap += 1
+    if (isEmpty) bucket.empty += 1
+    bucket.bands[bandOf(output, count(cap))] += 1
   }
   return { days, capped }
 }
@@ -62,7 +77,7 @@ async function configDir($: EngineInterface) {
 let queue: Promise<unknown> = Promise.resolve()
 
 // Records a finished call under the model that was asked for, and under its maxTokens when it had one; a failed or missing read starts a fresh file, a failed write is dropped.
-export function recordSpend($: EngineInterface, model: string, result: { usage?: Partial<ModelUsage> } | null | undefined, cap?: number) {
+export function recordSpend($: EngineInterface, model: string, result: { usage?: Partial<ModelUsage>; reason?: string } | null | undefined, cap?: number) {
   if (!result?.usage) return
   const { usage } = result
   if (!count(usage.input_tokens) && !count(usage.output_tokens) && !count(usage.cache_read_input_tokens) && !count(usage.cache_creation_input_tokens)) return
@@ -71,7 +86,7 @@ export function recordSpend($: EngineInterface, model: string, result: { usage?:
       const path = `${await configDir($)}/mods-data/${MOD}/spend.json`
       const raw = await $.fs.read(path).then(file => JSON.parse(String(file)) as unknown).catch(() => null)
       const now = await $.clock.now()
-      await $.fs.write(path, JSON.stringify(withCall(raw, model || 'unknown', usage, now, cap)))
+      await $.fs.write(path, JSON.stringify(withCall(raw, model || 'unknown', usage, now, cap, result.reason === 'empty-reply')))
     } catch {
       // Spend is a courtesy: the mod works the same without it.
     }
