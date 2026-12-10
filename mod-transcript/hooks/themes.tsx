@@ -1,5 +1,5 @@
 // mod-transcript / hooks/themes.tsx, by v-amorim
-// The Code theme picker's rows: the chosen one on surface3 in primary-70, the one under the pointer lifted with accent text; a click posts its value.
+// The Code theme picker's rows: the chosen one on surface3 in primary-70, the one under the pointer lifted with primary-70 text; a click posts its value.
 import type { ClientModule } from 'claude-code'
 
 import { cells } from './cells'
@@ -80,7 +80,7 @@ const Themes: ClientModule<ThemesProps, State> = (props, surface) => {
       {rows.map((row, at) => {
         const level = levels[at] ?? 0
         const bg = hoverMix(row.isChosen ? THEME.surface3 : cardFill(), THEME.lifted, level)
-        const color = hoverMix(row.isChosen ? THEME.ok : THEME.onSurface, THEME.accent, level)
+        const color = hoverMix(row.isChosen ? THEME.ok : THEME.onSurface, THEME.ok, level)
         return (
           <Box key={`theme-${at}`} flexDirection="row" backgroundColor={bg}>
             <Text key={`theme-${at}-label`} color={color} bold={row.isChosen}>{`${row.isChosen ? glyph : ' '.repeat(lead)} ${row.label}`}</Text>

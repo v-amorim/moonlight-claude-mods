@@ -87,7 +87,7 @@ const PICKER = {
   ],
 }
 
-test('the chosen row is surface3 with primary-70 text and a check, the row under the pointer is lifted with accent text', () => {
+test('the chosen row is surface3 with primary-70 text and a check, the row under the pointer is lifted with primary-70 text', () => {
   const list = fakeSurface()
   const rest = JSON.stringify(Themes(PICKER as never, list.surface))
   expect(rest).toContain(`"backgroundColor":"${THEME.surface3}"`)
@@ -99,7 +99,8 @@ test('the chosen row is surface3 with primary-70 text and a check, the row under
   list.point({ type: 'move', x: 3, y: 1 })
   const lit = JSON.stringify(Themes(PICKER as never, list.surface))
   expect(lit).toContain(`"backgroundColor":"${THEME.lifted}"`)
-  expect(lit).toContain(`"color":"${THEME.accent}"`)
+  expect(lit).toContain(`"color":"${THEME.ok}","bold":false,"children":["  Moonlight"`)
+  expect(lit).not.toContain(THEME.accent)
   expect(list.posts.at(-1)).toEqual({ type: 'tip', id: 'theme-1', glyph: '✓', label: 'Moonlight', text: 'colors it' })
   list.point({ type: 'leave', x: 3, y: 1 })
   expect(JSON.stringify(Themes(PICKER as never, list.surface))).not.toContain(THEME.lifted)

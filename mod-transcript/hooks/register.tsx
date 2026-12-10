@@ -603,7 +603,7 @@ function previousCard(parts: Previous, $: EngineInterface, width: number) {
       <Box key="previous-chat-card" flexDirection="column" borderStyle="round" borderColor={THEME.border} paddingX={1} paddingTop={1}>
         {hidden ? (
           <Box key="previous-more-row" flexDirection="row" marginBottom={1}>
-            {pillOn(parts, look, 'previous-more-pill', THEME.surface3, <Button key="previous-more" label={look.nerd ? label : ` ${label} `} plain hover={{ scope: 'previous-more-pill', color: THEME.lifted, backgroundColor: THEME.accent }} onPress={more} />, THEME.bg, THEME.lifted)}
+            {pillOn(parts, look, 'previous-more-pill', THEME.surface3, <Button key="previous-more" label={look.nerd ? label : ` ${label} `} plain hover={{ scope: 'previous-more-pill', color: THEME.lifted, backgroundColor: THEME.ok }} onPress={more} />, THEME.bg, THEME.lifted)}
           </Box>
         ) : null}
         {turns.map((turn, n) => previousTurn(parts, turn, n, hidden + n + 1, width - PREVIOUS_INSET, n < turns.length - 1 !== flips.turns.includes(previousId(turn))))}

@@ -1211,7 +1211,7 @@ test('timeline view: an idle main loop ends its lane at its last turn, and a run
   await ui.unmount()
 })
 
-test('timeline click: the row under the pointer lights accent on lifted, and a click selects that loop like its card', async ($, on) => {
+test('timeline click: the row under the pointer lights primary-70 on lifted, and a click selects that loop like its card', async ($, on) => {
   const { store } = withLanes(on, { files: { 'GATES.md': MIXED, 'gates/leaf-1.1.1.md': OPEN('L1') } })
   await $.session.start({ cwd: '/w' } as never)
   const ui = await $.ui.mount(PANE)
@@ -1221,7 +1221,7 @@ test('timeline click: the row under the pointer lights accent on lifted, and a c
   await pointerOn(ui, { in: 'timeline', type: 'move', x: 5, y: 1, button: 'left' })
   const lit = await rowOf(1)
   expect(lit).toContain(`"backgroundColor":"${THEME.lifted}"`)
-  expect(lit).toMatch(new RegExp(`"color":"${THEME.accent}","bold":false},"children":\\["leaf-1.1.1`))
+  expect(lit).toMatch(new RegExp(`"color":"${THEME.ok}","bold":false},"children":\\["leaf-1.1.1`))
   expect(await rowOf(0)).not.toContain(THEME.lifted)
   await pointerOn(ui, { in: 'timeline', type: 'leave', x: 5, y: 1, button: 'left' })
   expect(await rowOf(1)).not.toContain(THEME.lifted)

@@ -78,7 +78,7 @@ export function welcomeCard(elements: Elements, look: Look, { showFontTip, still
     look.nerd,
     THEME.surface3,
     // Swapped on purpose: the engine inverts a Button under the pointer, which lands it as accent on surface-4.
-    Button ? <Button key="card-welcome-open" label={look.nerd ? `${gear} ${text.cardOpenSetup}` : ` ${gear} ${text.cardOpenSetup} `} plain hover={{ scope: OPEN_SETUP_SCOPE, color: THEME.lifted, backgroundColor: THEME.accent }} onPress={onOpen} /> : null,
+    Button ? <Button key="card-welcome-open" label={look.nerd ? `${gear} ${text.cardOpenSetup}` : ` ${gear} ${text.cardOpenSetup} `} plain hover={{ scope: OPEN_SETUP_SCOPE, color: THEME.lifted, backgroundColor: THEME.ok }} onPress={onOpen} /> : null,
     OPEN_SETUP_SCOPE,
     cardFill(),
     THEME.lifted,

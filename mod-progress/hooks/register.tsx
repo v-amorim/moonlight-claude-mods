@@ -996,7 +996,7 @@ export const register: Register = (on, options) => {
                 <Box key="view-pill" flexShrink={0}>
                   {/* A Button, not a Client: ui.view is refused unless a real press is behind it. */}
                   {pill({ Box, Text }, look.nerd, THEME.surface3, (
-                    <Button key="view-switch" label={look.nerd ? `${MARK.open} ${switchLabel}` : ` ${MARK.open} ${switchLabel} `} plain hover={{ scope: 'view-pill-box', color: THEME.lifted, backgroundColor: THEME.accent }} onPress={switchView} />
+                    <Button key="view-switch" label={look.nerd ? `${MARK.open} ${switchLabel}` : ` ${MARK.open} ${switchLabel} `} plain hover={{ scope: 'view-pill-box', color: THEME.lifted, backgroundColor: THEME.ok }} onPress={switchView} />
                   ), 'view-pill-box', THEME.bg, THEME.lifted)}
                 </Box>
               ) : null}

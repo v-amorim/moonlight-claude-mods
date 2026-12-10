@@ -64,7 +64,7 @@ const isFading = (levels: Record<number, number>, hovered: number) => Object.ent
 // Each cloud's fade timer runs only while a hover is moving: an idle cloud ticking costs a wakeup.
 const fades = new WeakMap<object, () => void>()
 
-// Every skill as a chip under its tag: the pointer on one lights it as a lifted chip with accent text and shows it in the panel's card; a click adds it to the prompt.
+// Every skill as a chip under its tag: the pointer on one lights it as a lifted chip with primary-70 text and shows it in the panel's card; a click adds it to the prompt.
 const Cloud: ClientModule<CloudProps, State> = (props, surface) => {
   const { Box, Text } = surface.elements
   const { groups, width, selected, nerd, still } = props
@@ -122,7 +122,7 @@ const Cloud: ClientModule<CloudProps, State> = (props, surface) => {
                 ? pill(`tag-${at}`, tagFill, (
                     <Text key={`tag-${at}-label`}>
                       <Text color={group.hex}>{MARK.stopOpen}</Text>
-                      <Text color={hoverMix(THEME.muted, THEME.accent, tagLevel)}>{` ${group.label}`}</Text>
+                      <Text color={hoverMix(THEME.muted, THEME.ok, tagLevel)}>{` ${group.label}`}</Text>
                     </Text>
                   ))
                 : null}
@@ -132,8 +132,8 @@ const Cloud: ClientModule<CloudProps, State> = (props, surface) => {
                 const level = levels[chip.index] ?? 0
                 const isSelected = chip.index === selected
                 const hex = groups.find(each => each.skills.some(skill => skill.index === chip.index))?.hex ?? THEME.muted
-                // Hover lifts the chip and turns its name accent; the selected chip keeps its name accent and bold without the lift.
-                const name = hoverMix(isSelected ? THEME.accent : THEME.secondary, THEME.accent, level)
+                // Hover lifts the chip and turns its name primary-70; the selected chip keeps its name accent and bold without the lift.
+                const name = hoverMix(isSelected ? THEME.accent : THEME.secondary, THEME.ok, level)
                 return pill(`chip-${chip.index}`, hoverMix(THEME.surface3, THEME.lifted, level), (
                   <Text key={`chip-${chip.index}-text`}>
                     <Text color={hex}>{'● '}</Text>

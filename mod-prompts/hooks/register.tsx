@@ -741,7 +741,7 @@ export const register: Register = (on, options) => {
         {iconChip({ Box, Text }, look.nerd, `${id}-box`, bg,
           <Button key={id} label={look.nerd ? MARK.open : ` ${MARK.open} `} plain hover={{ scope: `${id}-box`, color: THEME.accent }} onPress={onPress} />,
           // The engine inverts a Button under the pointer, so its hover is the look swapped: it lands as accent on surface-4.
-          <Button key={`${id}-grown`} label={` ${MARK.open} ${label} `} plain hover={{ scope: `${id}-grown`, color: THEME.lifted, backgroundColor: THEME.accent }} onPress={onPress} />,
+          <Button key={`${id}-grown`} label={` ${MARK.open} ${label} `} plain hover={{ scope: `${id}-grown`, color: THEME.lifted, backgroundColor: THEME.ok }} onPress={onPress} />,
           true,
         )}
       </Box>
@@ -769,7 +769,7 @@ export const register: Register = (on, options) => {
       // Off a chain, each proposed name is a Button: /rename should have the person's press behind it.
       const choice = (key: string, label: string, onPress: () => void) => (
         <Box key={`${key}-pad`} flexShrink={0}>
-          {pill({ Box, Text }, look.nerd, THEME.surface3, <Button key={key} label={look.nerd ? label : ` ${label} `} plain hover={{ scope: `${key}-pill`, color: THEME.lifted, backgroundColor: THEME.accent }} onPress={onPress} />, `${key}-pill`, THEME.bg)}
+          {pill({ Box, Text }, look.nerd, THEME.surface3, <Button key={key} label={look.nerd ? label : ` ${label} `} plain hover={{ scope: `${key}-pill`, color: THEME.lifted, backgroundColor: THEME.ok }} onPress={onPress} />, `${key}-pill`, THEME.bg)}
         </Box>
       )
       const offChain = (

@@ -122,24 +122,25 @@ const Loops: ClientModule<LoopsProps, SpinState> = (props, surface) => {
     const row = rows[line.loop]!
     const isHover = line.kind === 'task' ? hoveredAt === at : lines[hoveredAt]?.kind !== 'task' && (lines[hoveredAt]?.loop ?? -1) === line.loop
     const on = isHover ? THEME.lifted : cardFill()
+    const accent = isHover ? THEME.ok : THEME.accent
     const isViewed = line.kind === 'head' && row.id === viewing
     const frame = (inner: RenderChildren) => (
       <Box key={key} height={1} width={width} flexDirection="row" backgroundColor={on}>
         <Text key={`${key}-lead`}>{' '}</Text>
-        <Text key={`${key}-pad`} color={THEME.accent} bold>{isViewed ? MARK.cursor : ' '}</Text>
+        <Text key={`${key}-pad`} color={accent} bold>{isViewed ? MARK.cursor : ' '}</Text>
         {inner}
       </Box>
     )
 
     if (line.kind === 'head') {
-      const mark = row.status === 'running' ? { glyph: spinFrame(spin), color: THEME.accent } : row.status === 'done' ? { glyph: look.glyph.ok, color: THEME.good } : { glyph: look.glyph.warn, color: THEME.alert }
+      const mark = row.status === 'running' ? { glyph: spinFrame(spin), color: accent } : row.status === 'done' ? { glyph: look.glyph.ok, color: THEME.good } : { glyph: look.glyph.warn, color: THEME.alert }
       const right = fill(text.tokensTime, { tokens: formatTokens(row.tokens), sep: MARK.sep, time: row.elapsed || '0s' })
       return frame(
         <Box key={`${key}-body`} flexDirection="row" flexGrow={1} columnGap={1}>
           <Text key={`${key}-mark`} color={mark.color}>{mark.glyph}</Text>
           <Box key={`${key}-name`} flexGrow={1} flexShrink={1}>
             <Text wrap="truncate-end">
-              <Text color={isHover || isViewed ? THEME.accent : THEME.onSurface} bold>{row.name}</Text>
+              <Text color={isHover ? THEME.ok : isViewed ? THEME.accent : THEME.onSurface} bold>{row.name}</Text>
               <Text color={THEME.muted}>{row.description ? ` ${row.description}` : ''}</Text>
             </Text>
           </Box>
@@ -163,7 +164,7 @@ const Loops: ClientModule<LoopsProps, SpinState> = (props, surface) => {
       const cells = stripCells(row.gates, room)
       // On a running card the first open gate is the one being worked: it breathes, the rest wait on surface-4.
       const breathing = row.status === 'running' ? cells.indexOf('open') : -1
-      const cellOf = (state: GateState, at: number) => (state === 'abandoned' ? { glyph: own.gateDropped, color: THEME.alert } : state === 'open' ? { glyph: own.gateOpen, color: at === breathing ? breathColor(spin) : THEME.lifted } : { glyph: own.gateMet, color: state === 'met' ? THEME.accent : THEME.warn })
+      const cellOf = (state: GateState, at: number) => (state === 'abandoned' ? { glyph: own.gateDropped, color: THEME.alert } : state === 'open' ? { glyph: own.gateOpen, color: at === breathing ? breathColor(spin) : THEME.lifted } : { glyph: own.gateMet, color: state === 'met' ? accent : THEME.warn })
       const isFoldOver = isHover && isFoldHover
       return frame(
         <Box key={`${key}-row`} flexDirection="row" flexGrow={1}>
@@ -199,8 +200,8 @@ const Loops: ClientModule<LoopsProps, SpinState> = (props, surface) => {
         {row.tasks.length === 0 ? null : (
           <Box key={`${key}-fold`} flexShrink={0}>
             <Text>
-              <Text color={THEME.accent}>{folded.includes(row.id) ? look.glyph.collapsed : look.glyph.expanded}</Text>
-              <Text color={isFoldOver ? THEME.accent : THEME.muted}>{` ${tasksLabel(row.tasks)} `}</Text>
+              <Text color={accent}>{folded.includes(row.id) ? look.glyph.collapsed : look.glyph.expanded}</Text>
+              <Text color={isFoldOver ? THEME.ok : THEME.muted}>{` ${tasksLabel(row.tasks)} `}</Text>
             </Text>
           </Box>
         )}
@@ -210,14 +211,14 @@ const Loops: ClientModule<LoopsProps, SpinState> = (props, surface) => {
 
     if (line.kind === 'task') {
       const task = row.tasks[line.task!]!
-      const mark = task.status === 'running' ? { glyph: spinFrame(spin), color: THEME.accent } : task.status === 'done' ? { glyph: look.glyph.ok, color: THEME.good } : { glyph: look.glyph.warn, color: THEME.alert }
+      const mark = task.status === 'running' ? { glyph: spinFrame(spin), color: accent } : task.status === 'done' ? { glyph: look.glyph.ok, color: THEME.good } : { glyph: look.glyph.warn, color: THEME.alert }
       return frame(
         <Box key={`${key}-body`} flexDirection="row" flexGrow={1} columnGap={1} paddingLeft={2}>
           <Text key={`${key}-mark`} color={mark.color}>{mark.glyph}</Text>
           <Box key={`${key}-text`} flexGrow={1} flexShrink={1}>
             <Text wrap="truncate-end">
               <Text color={THEME.muted}>{`${task.kind === 'shell' ? text.taskShell : text.taskMonitor} `}</Text>
-              <Text color={isHover ? THEME.accent : task.status === 'running' ? THEME.onSurface : THEME.muted}>{task.command}</Text>
+              <Text color={isHover ? THEME.ok : task.status === 'running' ? THEME.onSurface : THEME.muted}>{task.command}</Text>
             </Text>
           </Box>
           <Box key={`${key}-right`} flexShrink={0}>

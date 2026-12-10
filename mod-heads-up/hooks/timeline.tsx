@@ -1,5 +1,5 @@
 // mod-heads-up / hooks/timeline.tsx, by v-amorim
-// One Client per timeline row: the pointer lights the whole row, lifted and accent, and the light fades out.
+// One Client per timeline row: the pointer lights the whole row, lifted with primary-70 text on the selected row and surface-2 with accent text on the others, and the light fades out.
 import type { ClientModule, ClientSurface } from 'claude-code'
 
 import { HOVER_STEPS, HOVER_TICK_MS, hoverMix, postTip, stepToward, type EntryMessage, type Tip } from './entry'
@@ -47,11 +47,12 @@ const Row: ClientModule<RowProps, State> = (props, surface) => {
   // The selected row sits on surface-3 in primary-70 and bold; every other row's text is muted, and the mark says whether it is unread.
   const rest = props.isSelected ? THEME.ok : THEME.muted
   const bg = props.isSelected ? hoverMix(THEME.surface3, THEME.lifted, level) : hoverMix(cardFill(), THEME.surface2, level)
-  const tone = (from: string) => hoverMix(from, THEME.accent, level)
+  const hoverText = props.isSelected ? THEME.ok : THEME.accent
+  const tone = (from: string) => hoverMix(from, hoverText, level)
   const markRest = props.isSelected || props.isUnread ? THEME.accent : THEME.muted
 
   const litBg = props.isSelected ? THEME.lifted : THEME.surface2
-  const lit = props.scope ? { hover: { scope: props.scope, color: THEME.accent, backgroundColor: litBg } } : {}
+  const lit = props.scope ? { hover: { scope: props.scope, color: hoverText, backgroundColor: litBg } } : {}
   return (
     <Box flexDirection="row" backgroundColor={bg} {...(props.scope ? { hover: { scope: props.scope, backgroundColor: litBg } } : {})}>
       <Text color={tone(THEME.muted)} backgroundColor={bg} {...lit}>{props.time}</Text>

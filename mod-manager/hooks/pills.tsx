@@ -280,7 +280,7 @@ export function tabRow({ Box, Client, Text }: Elements & { Client: (props: any) 
       return <Box key={key} flexShrink={0}>{pill({ Box, Text }, nerd, THEME.lifted, <Client key={tab.id} module="./entry.tsx" height={1} props={{ ...base, isOpen: true, bg: THEME.lifted, color: THEME.ok, leadColor: THEME.ok } satisfies EntryProps} />, `${key}-pill`, THEME.bg)}</Box>
     }
     const rest = <Client key={tab.id} module="./entry.tsx" height={1} props={{ ...base, isOpen: false, bg: THEME.surface3, idle: THEME.muted, leadColor: THEME.muted } satisfies EntryProps} />
-    const grown = <Client key={`${tab.id}-grown`} module="./entry.tsx" height={1} props={{ ...base, label: ` ${style.text.settings} `, isOpen: false, bg: THEME.lifted, idle: THEME.accent, leadColor: THEME.accent } satisfies EntryProps} />
+    const grown = <Client key={`${tab.id}-grown`} module="./entry.tsx" height={1} props={{ ...base, label: ` ${style.text.settings} `, isOpen: false, bg: THEME.lifted, idle: THEME.ok, leadColor: THEME.ok } satisfies EntryProps} />
     return iconChip({ Box, Text }, nerd, key, THEME.bg, rest, grown)
   }
   return (

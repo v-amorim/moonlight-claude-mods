@@ -41,17 +41,18 @@ const Timeline: ClientModule<TimelineProps, SpinState> = (props, surface) => {
       {rows.map((row, at) => {
         const key = `lane-${at}`
         const isHover = hovered === at
-        const mark = row.status === 'running' ? { glyph: spinFrame(spin), color: THEME.accent } : row.status === 'done' ? { glyph: look.glyph.ok, color: THEME.good } : { glyph: look.glyph.warn, color: THEME.alert }
+        const accent = isHover ? THEME.ok : THEME.accent
+        const mark = row.status === 'running' ? { glyph: spinFrame(spin), color: accent } : row.status === 'done' ? { glyph: look.glyph.ok, color: THEME.good } : { glyph: look.glyph.warn, color: THEME.alert }
         const { from, to } = lanes[at]!
-        const spanColor = row.status === 'running' ? THEME.accent : row.status === 'done' ? THEME.ok : THEME.alert
+        const spanColor = row.status === 'running' ? accent : row.status === 'done' ? THEME.ok : THEME.alert
         return (
           <Box key={key} height={1} width={width} flexDirection="row" backgroundColor={isHover ? THEME.lifted : cardFill()}>
             <Text wrap="truncate-end">
               <Text>{' '}</Text>
-              <Text color={THEME.accent} bold>{row.id === viewing ? MARK.cursor : ' '}</Text>
+              <Text color={accent} bold>{row.id === viewing ? MARK.cursor : ' '}</Text>
               <Text color={mark.color}>{mark.glyph}</Text>
               <Text>{' '}</Text>
-              <Text color={isHover ? THEME.accent : THEME.onSurface} bold={row.id === expanded}>{cutText(labels[at]!, cols.name).padEnd(cols.name)}</Text>
+              <Text color={isHover ? THEME.ok : THEME.onSurface} bold={row.id === expanded}>{cutText(labels[at]!, cols.name).padEnd(cols.name)}</Text>
               <Text>{' '}</Text>
               <Text color={THEME.border}>{own.laneIdle.repeat(from)}</Text>
               <Text color={spanColor}>{own.laneSpan.repeat(to - from)}</Text>

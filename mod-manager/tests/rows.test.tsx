@@ -45,7 +45,7 @@ test('the row under the pointer lights one step up with an Open chip for its ver
   await ui.pointer({ in: 'list-dir', type: 'move', x: 12, y: 0 })
   const row = JSON.stringify(await ui.drawn({ in: 'list-dir' }))
   expect(row).toContain(THEME.surface2)
-  expect(row).toContain(`"color":"${THEME.accent}","backgroundColor":"${THEME.lifted}"},"children":["Open ›"]`)
+  expect(row).toContain(`"color":"${THEME.ok}","backgroundColor":"${THEME.lifted}"},"children":["Open ›"]`)
   await ui.pointer({ in: 'list-dir', type: 'move', x: 1, y: 0 })
   const onSwitch = JSON.stringify(await ui.drawn({ in: 'list-dir' }))
   expect(onSwitch).not.toContain('Open ›')

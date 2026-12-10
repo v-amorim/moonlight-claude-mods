@@ -1350,7 +1350,7 @@ function countdownCard({ Box, Button, Text }: Elements & { Button: (props: any) 
       </Box>
       {/* The glyph rides in the label so the whole pill lights; the hover is swapped because the engine inverts a Button under the pointer. */}
       {pill({ Box, Text }, look.nerd, THEME.surface3, (
-        <Button key="wrap-up-countdown-cancel" label={look.nerd ? `${bare(look.glyph.close)} ${text.card.cancel}` : ` ${bare(look.glyph.close)} ${text.card.cancel} `} plain hover={{ scope, color: THEME.lifted, backgroundColor: THEME.accent }} onPress={onCancel} />
+        <Button key="wrap-up-countdown-cancel" label={look.nerd ? `${bare(look.glyph.close)} ${text.card.cancel}` : ` ${bare(look.glyph.close)} ${text.card.cancel} `} plain hover={{ scope, color: THEME.lifted, backgroundColor: THEME.ok }} onPress={onCancel} />
       ), scope, cardFill(), THEME.lifted)}
     </Box>
   )

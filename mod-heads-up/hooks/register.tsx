@@ -997,7 +997,7 @@ export const register: Register = (on, options) => {
             <Box key={`note-jump-reveal-${found.id}`} position="absolute" top={0} right={0} display="none" hover={{ scope: `note-row-${found.id}`, display: 'flex' }}>
               {iconChip({ Box, Text }, nerd, `note-jump-box-${found.id}`, isSelected ? THEME.surface3 : cardFill(),
                 <Button key={`note-jump-${found.id}`} label={nerd ? MARK.open : ` ${MARK.open} `} plain hover={{ scope: `note-jump-box-${found.id}`, color: THEME.accent }} onPress={() => jump($, found.turn, found.promptId ?? '')} />,
-                <Button key={`note-jump-grown-${found.id}`} label={` ${MARK.open} ${text.jumpLabel} `} plain hover={{ scope: `note-jump-grown-${found.id}`, color: THEME.lifted, backgroundColor: THEME.accent }} onPress={() => jump($, found.turn, found.promptId ?? '')} />,
+                <Button key={`note-jump-grown-${found.id}`} label={` ${MARK.open} ${text.jumpLabel} `} plain hover={{ scope: `note-jump-grown-${found.id}`, color: THEME.lifted, backgroundColor: THEME.ok }} onPress={() => jump($, found.turn, found.promptId ?? '')} />,
                 true,
               )}
             </Box>
@@ -1012,7 +1012,7 @@ export const register: Register = (on, options) => {
       ) : (
         <Box key="check-now" flexDirection="row" marginTop={1}>
           {pill({ Box, Text }, nerd, THEME.surface3, (
-            <Button key="check-now-button" label={nerd ? text.checkNow : ` ${text.checkNow} `} plain hover={{ scope: 'check-now-pill', color: THEME.lifted, backgroundColor: THEME.accent }} onPress={() => check($)} />
+            <Button key="check-now-button" label={nerd ? text.checkNow : ` ${text.checkNow} `} plain hover={{ scope: 'check-now-pill', color: THEME.lifted, backgroundColor: THEME.ok }} onPress={() => check($)} />
           ), 'check-now-pill', cardFill(), THEME.lifted)}
         </Box>
       )

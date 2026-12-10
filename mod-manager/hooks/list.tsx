@@ -133,7 +133,7 @@ const ModList: ClientModule<ListProps, State> = (props, surface) => {
                 <Text key={`row-${at}-open`}>
                   <Text backgroundColor={bg}>{' '.repeat(versionWidth - chipCells)}</Text>
                   <Text color={THEME.lifted} backgroundColor={nerd ? bg : THEME.lifted}>{nerd ? CAPS.left : ' '}</Text>
-                  <Text color={THEME.accent} backgroundColor={THEME.lifted}>{openChip}</Text>
+                  <Text color={THEME.ok} backgroundColor={THEME.lifted}>{openChip}</Text>
                   <Text color={THEME.lifted} backgroundColor={nerd ? bg : THEME.lifted}>{nerd ? CAPS.right : ' '}</Text>
                 </Text>
               ) : (

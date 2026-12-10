@@ -87,7 +87,7 @@ export const toastCards = ({ Box, Client, Text }: Elements, list: ToastList, loo
           </Box>
           {iconChip({ Box, Text }, nerd, `${id}-close`, fill,
             <Client key={id} module="./entry.tsx" height={1} props={{ id, label: close, isOpen: false, bg: THEME.surface3, still: list.isStill, tip: { glyph: close, ...closeTip } }} />,
-            <Client key={`${id}-grown`} module="./entry.tsx" height={1} props={{ id, label: `${close} ${closeTip.label}`, isOpen: false, bg: THEME.lifted, idle: THEME.accent, still: true, tip: { glyph: close, ...closeTip } }} />,
+            <Client key={`${id}-grown`} module="./entry.tsx" height={1} props={{ id, label: `${close} ${closeTip.label}`, isOpen: false, bg: THEME.lifted, idle: THEME.ok, still: true, tip: { glyph: close, ...closeTip } }} />,
           )}
         </Box>
         {isPill ? <Text key={`${id}-right`} color={fill}>{CAPS.right}</Text> : null}
