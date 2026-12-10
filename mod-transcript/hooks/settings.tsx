@@ -207,7 +207,7 @@ const buttonPill = (elements: Elements, look: Look, scope: string, key: string, 
     look,
     scope,
     THEME.surface3,
-    // The engine inverts a Button under the pointer whatever its hover says, so the hover is the target swapped: it lands as accent on surface-4.
+    // The engine inverts a Button under the pointer whatever its hover says, so the hover is the target swapped: it lands as primary-70 on surface-4.
     <Button key={key} label={look.nerd ? `${glyph} ${label}` : ` ${glyph} ${label} `} plain hover={{ scope, color: THEME.lifted, backgroundColor: THEME.ok }} onPress={onPress} />,
     THEME.surface1,
     THEME.lifted,

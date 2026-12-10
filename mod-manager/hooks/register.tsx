@@ -1036,7 +1036,7 @@ export const register: Register = (on, options) => {
         { Box, Text },
         look.nerd,
         THEME.surface3,
-        // Swapped on purpose: the engine inverts a Button under the pointer, which lands it as accent on surface-4.
+        // Swapped on purpose: the engine inverts a Button under the pointer, which lands it as primary-70 on surface-4.
         <Button key="open-plugin" label={look.nerd ? `${bare(look.glyph.go)} ${text.openPlugin}` : ` ${bare(look.glyph.go)} ${text.openPlugin} `} plain hover={{ scope: 'open-plugin-pill', color: THEME.lifted, backgroundColor: THEME.ok }} onPress={() => openPlugin($)} />,
         'open-plugin-pill',
         cardFill(),

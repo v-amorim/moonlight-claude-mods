@@ -740,7 +740,7 @@ export const register: Register = (on, options) => {
       <Box key={`${id}-reveal`} position="absolute" top={0} right={0} display="none" hover={{ scope, display: 'flex' }}>
         {iconChip({ Box, Text }, look.nerd, `${id}-box`, bg,
           <Button key={id} label={look.nerd ? MARK.open : ` ${MARK.open} `} plain hover={{ scope: `${id}-box`, color: THEME.accent }} onPress={onPress} />,
-          // The engine inverts a Button under the pointer, so its hover is the look swapped: it lands as accent on surface-4.
+          // The engine inverts a Button under the pointer, so its hover is the look swapped: it lands as primary-70 on surface-4.
           <Button key={`${id}-grown`} label={` ${MARK.open} ${label} `} plain hover={{ scope: `${id}-grown`, color: THEME.lifted, backgroundColor: THEME.ok }} onPress={onPress} />,
           true,
         )}
