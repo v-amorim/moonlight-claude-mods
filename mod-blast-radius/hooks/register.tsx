@@ -68,6 +68,7 @@ const REASON_SEND = 'blast-reason-send'
 const REASON_BACK = 'blast-reason-back'
 // Claude reads the reason in one line, so a long one is cut here.
 const REASON_MAX = 300
+const DESCRIBE_CAP = 500
 // The Details pane's full command: this many rows closed, and at most this many opened.
 const FULL_ROWS = 12
 const FULL_ROWS_OPEN = 400
@@ -343,8 +344,8 @@ async function describe($: EngineInterface, mine: Held) {
       const found = await $.session.messages().catch(() => [])
       const messages = (Array.isArray(found) ? found : []) as SessionMessage[]
       const prompt = describePrompt(mine.command, mine.risk.reason, mine.report?.summary ?? '', risky.map(step => step.text), recentPrompts(messages))
-      reply = await $.model.complete({ model: 'haiku', system: SYSTEM, prompt, maxTokens: 500, timeoutMs: 15000 }).catch(() => null)
-      recordSpend($, 'haiku', reply)
+      reply = await $.model.complete({ model: 'haiku', system: SYSTEM, prompt, maxTokens: DESCRIBE_CAP, timeoutMs: 15000 }).catch(() => null)
+      recordSpend($, 'haiku', reply, DESCRIBE_CAP)
     } finally {
       mine.isDescribing = false
       $.ui.invalidate('ui.render')

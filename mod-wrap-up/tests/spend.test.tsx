@@ -1,6 +1,7 @@
 // mod-wrap-up / tests/spend.test.tsx, by v-amorim
 // Tests that a model result's usage lands in spend.json and that a failed write never reaches the mod.
 import { expect, mock, test } from 'claude-code/testing'
+import { withCall } from '../hooks/spend'
 
 const PATH = 'C:/cfg/mods-data/mod-wrap-up/spend.json'
 const SKILL = '---\nname: session-handoff\ndescription: x\n---\n\n# session-handoff\n\nWrite one message.'
@@ -62,6 +63,16 @@ test('a handoff fork adds its usage to spend.json under today and the session mo
   const day = Object.values(JSON.parse(mine[0]!.text).days)[0] as Record<string, unknown>
   expect(day['claude-sonnet-5-5']).toEqual({ calls: 1, input: 100, output: 20, cacheRead: 5, cacheWrite: 7 })
   await band.unmount()
+})
+
+test('a capped call counts under its model and cap, splitting replies that hit or pass the cap', () => {
+  const now = Date.UTC(2026, 11, 10)
+  let file: unknown = null
+  for (const output of [40, 100, 130]) file = withCall(file, 'sonnet', { output_tokens: output }, now, 100)
+  file = withCall(file, 'sonnet', { output_tokens: 70 }, now)
+  const parsed = JSON.parse(JSON.stringify(file))
+  expect(parsed.capped['2026-12-10']).toEqual({ 'sonnet cap 100': { calls: 3, output: 270, max: 130, atCap: 1, overCap: 1 } })
+  expect(parsed.days['2026-12-10'].sonnet.calls).toBe(4)
 })
 
 test('a write that fails is ignored and the handoff still fills', async ($, on) => {

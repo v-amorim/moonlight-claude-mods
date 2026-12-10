@@ -226,12 +226,14 @@ async function isPendingLeft($: EngineInterface) {
   }
 }
 
+const THREADS_CAP = 600
+
 // Haiku splits the session into threads the card can keep or drop and names both sessions; none when it fails or finds nothing to choose between.
 async function readSession($: EngineInterface): Promise<{ threads: Thread[]; names: Names }> {
   const messages = await $.session.messages().catch(() => [])
   if (!Array.isArray(messages) || messages.length === 0) return { threads: [], names: NO_NAMES }
-  const reply = await $.model.complete({ model: 'haiku', system: THREADS_SYSTEM, prompt: threadsPrompt(transcriptText(messages, 150_000)), maxTokens: 600, timeoutMs: 30000 }).catch(() => null)
-  recordSpend($, 'haiku', reply)
+  const reply = await $.model.complete({ model: 'haiku', system: THREADS_SYSTEM, prompt: threadsPrompt(transcriptText(messages, 150_000)), maxTokens: THREADS_CAP, timeoutMs: 30000 }).catch(() => null)
+  recordSpend($, 'haiku', reply, THREADS_CAP)
   return reply?.isAnswered ? { threads: parseThreads(reply.text), names: parseNames(reply.text) } : { threads: [], names: NO_NAMES }
 }
 
@@ -301,7 +303,7 @@ async function askHandoffModel($: EngineInterface, request: Omit<ModelCompleteRe
   let failure: unknown = null
   try {
     pinned = await $.model.complete({ ...request, model: 'sonnet' })
-    recordSpend($, 'sonnet', pinned)
+    recordSpend($, 'sonnet', pinned, request.maxTokens)
   } catch (error) {
     failure = error
   }
@@ -309,7 +311,7 @@ async function askHandoffModel($: EngineInterface, request: Omit<ModelCompleteRe
   const own = isUnavailable ? await $.session.model().catch(() => '') : ''
   if (own) {
     const answer = await $.model.complete({ ...request, model: own })
-    recordSpend($, own, answer)
+    recordSpend($, own, answer, request.maxTokens)
     return answer
   }
   if (!pinned) throw failure

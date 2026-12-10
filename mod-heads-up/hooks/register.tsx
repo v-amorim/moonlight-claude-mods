@@ -288,6 +288,7 @@ async function numberPrompts($: EngineInterface) {
 const noteOf = (id: string) => saved.notes.find(each => each.id === id)
 
 const ASK_TIMEOUT_MS = 120_000
+const ASK_CAP = 1500
 
 const LANGUAGE_RULE = "Write in the language the user writes in, judged from the user's most recent messages; keep code, paths, commands, identifiers and engineering jargon engineers say in English (commit, branch, deploy, snapshot) in English."
 
@@ -325,8 +326,8 @@ async function ask($: EngineInterface, question: string) {
     }
     const messages = (await $.session.messages()) as SessionMessage[]
     const model = lastModel || (await $.session.model())
-    const reply = await $.model.complete({ model, effort: 'medium', prompt: `<conversation>\n${pack(messages)}\n</conversation>\n\n${prompt}`, maxTokens: 1500, timeoutMs: ASK_TIMEOUT_MS })
-    recordSpend($, model, reply)
+    const reply = await $.model.complete({ model, effort: 'medium', prompt: `<conversation>\n${pack(messages)}\n</conversation>\n\n${prompt}`, maxTokens: ASK_CAP, timeoutMs: ASK_TIMEOUT_MS })
+    recordSpend($, model, reply, ASK_CAP)
     const failure = apiReason(reply)
     if (failure !== null) await sideUnavailable($, failure)
     return reply.isAnswered ? reply.text : null
