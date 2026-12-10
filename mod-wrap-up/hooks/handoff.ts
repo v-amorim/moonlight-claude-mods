@@ -52,13 +52,15 @@ const toolLine = (use: ToolUse) => {
   return `[${use.tool}${detail ? `: ${detail}` : ''}]`
 }
 
-// After a resume the fork has nothing to send, so the summary reads the transcript instead: text and tool calls, no tool output but answers, newest kept.
+// After a resume the fork has nothing to send, so the summary reads the transcript instead: text and tool calls, no tool output but answers, newest kept, and a cut says so.
 export const transcriptText = (messages: Message[], maxChars = 400_000) => {
   const lines = messages.map(message => {
     const tools = (message.toolUses ?? []).map(toolLine).join('\n')
     return `${message.role.toUpperCase()}: ${[message.text.trim(), tools].filter(Boolean).join('\n')}`
   })
-  return lines.join('\n\n').slice(-maxChars)
+  const text = lines.join('\n\n')
+  if (text.length <= maxChars) return text
+  return `[earlier transcript cut: the first ${text.length - maxChars} characters are not shown]\n\n${text.slice(-maxChars)}`
 }
 
 // One thread of the session the person can keep or leave out; the label is a dialog option, so it carries no comma.

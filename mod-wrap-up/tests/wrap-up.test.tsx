@@ -206,6 +206,15 @@ test('the transcript shows an AskUserQuestion use with its questions and answer,
   expect(transcriptText([{ role: 'assistant', text: '', toolUses: [{ ...asked, result: undefined, text: 'User dismissed', isError: true }] }])).not.toContain('Answered:')
 })
 
+test('a transcript over the limit keeps the newest text and says how many characters it cut; one within it has no marker', () => {
+  const messages = [{ role: 'user', text: 'a'.repeat(50) }, { role: 'assistant', text: 'NEWEST' }]
+  const whole = transcriptText(messages)
+  expect(whole).not.toContain('earlier transcript cut')
+  const cut = transcriptText(messages, 20)
+  expect(cut).toBe(`[earlier transcript cut: the first ${whole.length - 20} characters are not shown]\n\n${whole.slice(-20)}`)
+  expect(cut.endsWith('ASSISTANT: NEWEST')).toBe(true)
+})
+
 test('a resumed session with nothing to fork summarizes the transcript instead', async ($, on) => {
   const resumed = [
     { role: 'user', text: 'fix the build', toolUses: [] },
