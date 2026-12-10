@@ -1,7 +1,7 @@
 // mod-wrap-up / tests/spend.test.tsx, by v-amorim
 // Tests that a model result's usage lands in spend.json and that a failed write never reaches the mod.
 import { expect, mock, test } from 'claude-code/testing'
-import { withCall } from '../hooks/spend'
+import { schemaOutcome, withCall } from '../hooks/spend'
 
 const PATH = 'C:/cfg/mods-data/mod-wrap-up/spend.json'
 const SKILL = '---\nname: session-handoff\ndescription: x\n---\n\n# session-handoff\n\nWrite one message.'
@@ -74,6 +74,17 @@ test('a capped call counts under its model and cap, by output band and empty rep
   const bands = { '<0.5': 1, '0.5-1': 1, '1': 1, '1-2': 1, '2-4': 1, '>4': 1 }
   expect(parsed.capped['2026-12-10']).toEqual({ 'sonnet cap 100': { calls: 6, output: 1140, max: 500, empty: 1, bands } })
   expect(parsed.days['2026-12-10'].sonnet.calls).toBe(7)
+})
+
+test('a schema outcome counts per model, and a rejected call with no usage adds no call to the days', () => {
+  const now = Date.UTC(2026, 11, 10)
+  let file: unknown = withCall(null, 'haiku', { output_tokens: 10 }, now, 100, false, schemaOutcome({ isAnswered: true, isSchemaApplied: true }, true))
+  file = withCall(file, 'haiku', undefined, now, 100, false, schemaOutcome({ isAnswered: false, reason: 'api-error', status: 400 }, true))
+  file = withCall(file, 'haiku', { output_tokens: 10 }, now, 100, false, schemaOutcome({ isAnswered: true }, true))
+  const parsed = JSON.parse(JSON.stringify(file))
+  expect(parsed.schema['2026-12-10']).toEqual({ haiku: { applied: 1, 'api-error 400': 1, 'not-applied': 1 } })
+  expect(parsed.days['2026-12-10'].haiku.calls).toBe(2)
+  expect([schemaOutcome(null, true), schemaOutcome(null, false)]).toEqual(['refused', undefined])
 })
 
 test('a write that fails is ignored and the handoff still fills', async ($, on) => {

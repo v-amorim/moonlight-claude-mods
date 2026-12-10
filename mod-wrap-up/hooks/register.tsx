@@ -2,8 +2,8 @@
 // Registers the wrap-up pill, commands, settings pane and handoff or compact actions with the engine.
 import type { ConfigValue, EngineInterface, ModelCompleteRequest, ModelCompleteResult, ModelForkResult, Register, RenderElement } from 'claude-code'
 
-import { archiveLedger, archiveMarkdown, AUTO_SYSTEM, autoPrompt, capWords, clampCompactAt, clampCompactTokens, clampEvery, clampSeamTokens, pastSeam, emptyLedger, flip, gatherFragments, isDue, ledgerLines, ledgerMarkdown, MAX_PENDING, mergeDelta, mergeFragments, parseRelated, pendingCandidates, parseUpdate, readLedger, recallLines, RELATED_SYSTEM, relatedPrompt, restoreContext, shortGoal, shouldCompact, yieldsToManual, countGates, type Carry, type CompactMarks, type Delta, type Fragment, type GatesRun, type Ledger } from './ledger'
-import { ALSO_KEEP, buildPrompt, LANGUAGE_RULE, clampWords, compactNote, FORK_FAILURES, isFresh, parseNames, parseThreads, scopeNote, threadsPrompt, THREADS_SYSTEM, transcriptText, type AlsoId, type Names, type Thread } from './handoff'
+import { archiveLedger, archiveMarkdown, AUTO_SCHEMA, AUTO_SYSTEM, autoPrompt, capWords, clampCompactAt, clampCompactTokens, clampEvery, clampSeamTokens, pastSeam, emptyLedger, flip, gatherFragments, isDue, ledgerLines, ledgerMarkdown, MAX_PENDING, mergeDelta, mergeFragments, parseRelated, pendingCandidates, parseUpdate, readLedger, recallLines, RELATED_SCHEMA, RELATED_SYSTEM, relatedPrompt, restoreContext, shortGoal, shouldCompact, yieldsToManual, countGates, type Carry, type CompactMarks, type Delta, type Fragment, type GatesRun, type Ledger } from './ledger'
+import { ALSO_KEEP, buildPrompt, LANGUAGE_RULE, clampWords, compactNote, FORK_FAILURES, isFresh, parseNames, parseThreads, scopeNote, threadsPrompt, THREADS_SCHEMA, THREADS_SYSTEM, transcriptText, type AlsoId, type Names, type Thread } from './handoff'
 import { cardFill, detectNerd, FOOTER_ROWS, lookFor, paneFooter, sepText, titleEdge, type IconMode, withMark } from './look'
 import { isTipMessage, tipText, type EntryMessage, type EntryProps, type Tip, type TipMessage } from './entry'
 import { choiceCells, type ChoiceProps } from './choice'
@@ -232,8 +232,8 @@ const THREADS_CAP = 600
 async function readSession($: EngineInterface): Promise<{ threads: Thread[]; names: Names }> {
   const messages = await $.session.messages().catch(() => [])
   if (!Array.isArray(messages) || messages.length === 0) return { threads: [], names: NO_NAMES }
-  const reply = await $.model.complete({ model: 'haiku', system: THREADS_SYSTEM, prompt: threadsPrompt(transcriptText(messages, 150_000)), maxTokens: THREADS_CAP, timeoutMs: 30000 }).catch(() => null)
-  recordSpend($, 'haiku', reply, THREADS_CAP)
+  const reply = await $.model.complete({ model: 'haiku', system: THREADS_SYSTEM, prompt: threadsPrompt(transcriptText(messages, 150_000)), schema: THREADS_SCHEMA, maxTokens: THREADS_CAP, timeoutMs: 30000 }).catch(() => null)
+  recordSpend($, 'haiku', reply, THREADS_CAP, true)
   return reply?.isAnswered ? { threads: parseThreads(reply.text), names: parseNames(reply.text) } : { threads: [], names: NO_NAMES }
 }
 
@@ -297,23 +297,33 @@ async function finishCard($: EngineInterface) {
   say($, filled.isFilled ? `${MARK.ok} ${text.compactFilled}` : `${MARK.warn} ${text.compactNotFilled}`)
 }
 
+// A schema the API rejects as a bad request would lose the answer, so the call goes again once without it; the prompt still names the shape.
+async function completeWithSchema($: EngineInterface, request: ModelCompleteRequest): Promise<ModelCompleteResult> {
+  const hasSchema = Boolean(request.schema)
+  const result = await $.model.complete(request).catch(error => {
+    recordSpend($, request.model, null, request.maxTokens, hasSchema)
+    throw error
+  })
+  recordSpend($, request.model, result, request.maxTokens, hasSchema)
+  if (!(hasSchema && !result.isAnswered && result.reason === 'api-error' && result.status === 400)) return result
+  const { schema: _dropped, ...plain } = request
+  const retry = await $.model.complete(plain)
+  recordSpend($, request.model, retry, request.maxTokens)
+  return retry
+}
+
 // The handoff model is pinned to Sonnet. A blocked model rejects and an unavailable one answers forbidden or not found: either way the session's own model answers instead. Rate limits and server errors are left alone.
 async function askHandoffModel($: EngineInterface, request: Omit<ModelCompleteRequest, 'model'>): Promise<ModelCompleteResult> {
   let pinned: ModelCompleteResult | null = null
   let failure: unknown = null
   try {
-    pinned = await $.model.complete({ ...request, model: 'sonnet' })
-    recordSpend($, 'sonnet', pinned, request.maxTokens)
+    pinned = await completeWithSchema($, { ...request, model: 'sonnet' })
   } catch (error) {
     failure = error
   }
   const isUnavailable = !pinned || (!pinned.isAnswered && pinned.reason === 'api-error' && (pinned.status === 403 || pinned.status === 404))
   const own = isUnavailable ? await $.session.model().catch(() => '') : ''
-  if (own) {
-    const answer = await $.model.complete({ ...request, model: own })
-    recordSpend($, own, answer, request.maxTokens)
-    return answer
-  }
+  if (own) return completeWithSchema($, { ...request, model: own })
   if (!pinned) throw failure
   return pinned
 }
@@ -1034,7 +1044,7 @@ async function updateLedger($: EngineInterface): Promise<AutoOutcome> {
   const turns = Array.isArray(messages) && cursor > 0 && cursor <= messages.length ? messages.slice(cursor) : messages
   if (!Array.isArray(turns) || turns.length === 0) return NOTHING
   const skill = await $.fs.read(`${$.plugin.root}/skills/session-handoff/SKILL.md`).then(String)
-  const reply = await askHandoffModel($, { effort: 'low', system: AUTO_SYSTEM, prompt: autoPrompt(skill, maxWords, ledger, transcriptText(turns, 150_000)), maxTokens: 8000, timeoutMs: 180_000 }).catch(() => null)
+  const reply = await askHandoffModel($, { effort: 'low', system: AUTO_SYSTEM, prompt: autoPrompt(skill, maxWords, ledger, transcriptText(turns, 150_000)), schema: AUTO_SCHEMA, maxTokens: 8000, timeoutMs: 180_000 }).catch(() => null)
   if (!isMine()) return failed('superseded-run')
   if (!reply?.isAnswered) return failed('no-reply')
   const update = parseUpdate(reply.text)
@@ -1073,7 +1083,7 @@ async function decideAfterClear($: EngineInterface, prompt: string) {
   const dir = await ledgerDir($)
   const ledger = dir ? await loadLedger($, dir) : null
   if (!dir || !ledger || !(ledger.handoff || ledger.goal)) return ''
-  const reply = await askHandoffModel($, { effort: 'low', system: RELATED_SYSTEM, prompt: relatedPrompt(ledger.goal, ledger.handoff, prompt), maxTokens: 100, timeoutMs: 20_000 }).catch(() => null)
+  const reply = await askHandoffModel($, { effort: 'low', system: RELATED_SYSTEM, prompt: relatedPrompt(ledger.goal, ledger.handoff, prompt), schema: RELATED_SCHEMA, maxTokens: 100, timeoutMs: 20_000 }).catch(() => null)
   const id = await $.session.id()
   // Only a clear "related" carries the old handoff; an unsure answer starts fresh.
   if (reply?.isAnswered && parseRelated(reply.text)) {

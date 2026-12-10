@@ -8,7 +8,7 @@ import { hiddenReadouts, labelsOf, pill, pillRow, splitRow, tabRow, tipLine, typ
 import { relayedTo } from './relay'
 import { TOAST_MS, ToastList, toastCards } from './toasts'
 import { ACTION_EXTRA, ACTION_GAP, actionLabels, canOpenDoes, cardRows, HOTKEY, plainFor, segmentsOf, stepsView, whyOf, type Plain } from './explain'
-import { describePrompt, parseDescribed, recentPrompts, SYSTEM, verdictOf, type Described } from './haiku'
+import { DESCRIBED_SCHEMA, describePrompt, parseDescribed, recentPrompts, SYSTEM, verdictOf, type Described } from './haiku'
 import { colorLines, colorStep, LEGEND, wrapSpans, type Role, type Span } from './syntax'
 import { measure, tilde, type Io, type Report } from './preview'
 import { afkFloor, CHECKS, compileRules, errorRisk, evaluate, type Risk, type Session, type UserRule } from './risk'
@@ -344,8 +344,8 @@ async function describe($: EngineInterface, mine: Held) {
       const found = await $.session.messages().catch(() => [])
       const messages = (Array.isArray(found) ? found : []) as SessionMessage[]
       const prompt = describePrompt(mine.command, mine.risk.reason, mine.report?.summary ?? '', risky.map(step => step.text), recentPrompts(messages))
-      reply = await $.model.complete({ model: 'haiku', system: SYSTEM, prompt, maxTokens: DESCRIBE_CAP, timeoutMs: 15000 }).catch(() => null)
-      recordSpend($, 'haiku', reply, DESCRIBE_CAP)
+      reply = await $.model.complete({ model: 'haiku', system: SYSTEM, prompt, schema: DESCRIBED_SCHEMA, maxTokens: DESCRIBE_CAP, timeoutMs: 15000 }).catch(() => null)
+      recordSpend($, 'haiku', reply, DESCRIBE_CAP, true)
     } finally {
       mine.isDescribing = false
       $.ui.invalidate('ui.render')

@@ -12,7 +12,7 @@ import { openSetting, settingChoice, settingsBody } from './settings'
 import { TOAST_MS, ToastList, toastCards } from './toasts'
 import { promptsOf, promptText, rowKey, targetOf, TranscriptRows, type Prompt } from './prompts'
 import { bytesOf, CHUNK_BYTES, chunkArgv, utf8Length } from './tail'
-import { headOf, NAMES_SYSTEM, namesPrompt, ownTitle, parseProposals, readChain, resumeArgv, resumeCommand, rowTitle, type ChainSession, whenOf } from './chain'
+import { headOf, NAMES_SCHEMA, NAMES_SYSTEM, namesPrompt, ownTitle, parseProposals, readChain, resumeArgv, resumeCommand, rowTitle, type ChainSession, whenOf } from './chain'
 import { GUTTER, timelineRows, type TimelineMessage, type TimelineProps } from './timeline'
 import { fill, MARK, THEME } from './theme'
 import style from './style'
@@ -164,7 +164,7 @@ async function proposeNames($: EngineInterface) {
   $.ui.invalidate('ui.render')
   // The folder's last two parts name the repo without the home path.
   const folder = String(await $.session.cwd().catch(() => '')).split(/[\\/]/).filter(Boolean).slice(-2).join('/')
-  const reply = await $.model.complete({ model: 'haiku', system: NAMES_SYSTEM, prompt: namesPrompt(prompts.map(prompt => prompt.text), { title: sessionTitle, folder }), maxTokens: 300, timeoutMs: 30_000 }).catch(() => null)
+  const reply = await $.model.complete({ model: 'haiku', system: NAMES_SYSTEM, prompt: namesPrompt(prompts.map(prompt => prompt.text), { title: sessionTitle, folder }), schema: NAMES_SCHEMA, maxTokens: 300, timeoutMs: 30_000 }).catch(() => null)
   isProposing = false
   if (session !== chainSession) return
   proposals = parseProposals(reply?.isAnswered ? reply.text : '', sessionTitle)

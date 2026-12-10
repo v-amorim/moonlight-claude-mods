@@ -429,7 +429,7 @@ type World = ReturnType<typeof world>
 const drivePath = (path: string) => path.replace(/\\/g, '/').replace(/^.*?(?=[A-Za-z]:\/)/, '')
 
 function world(on: any, files: Map<string, string>, reply: (system: string, prompt: string, model: string) => unknown | Promise<unknown>, messages: unknown[] = [{ role: 'user', text: 'hello', toolUses: [] }], env: Record<string, string> = {}, kept: Record<string, unknown> = {}) {
-  const prompts: { model: string; effort?: string; system: string; prompt: string; maxTokens?: number }[] = []
+  const prompts: { model: string; effort?: string; system: string; prompt: string; maxTokens?: number; hasSchema: boolean }[] = []
   const filled: string[] = []
   const submitted: (readonly string[] | undefined)[] = []
   const submittedText: string[] = []
@@ -457,8 +457,8 @@ function world(on: any, files: Map<string, string>, reply: (system: string, prom
     return { value: [...below.filter(path => !path.includes('/')).map(name => ({ name, kind: 'file', size: 1 })), ...folders.map(name => ({ name, kind: 'dir', size: 0 }))] }
   })
   on('session.messages', () => ({ value: flags.messages }))
-  on('model.complete', async (_$: unknown, e: { model: string; effort?: string; system: string; prompt: string; maxTokens?: number }) => {
-    prompts.push({ model: e.model, effort: e.effort, system: e.system, prompt: e.prompt, maxTokens: e.maxTokens })
+  on('model.complete', async (_$: unknown, e: { model: string; effort?: string; system: string; prompt: string; maxTokens?: number; schema?: unknown }) => {
+    prompts.push({ model: e.model, effort: e.effort, system: e.system, prompt: e.prompt, maxTokens: e.maxTokens, hasSchema: Boolean(e.schema) })
     return { value: await reply(e.system, e.prompt, e.model) }
   })
   on('session.model', () => ({ value: 'session-model' }))
@@ -619,6 +619,18 @@ test('a rate limit on Sonnet is not retried on another model', async ($, on) => 
   await $.turn.complete(MAIN_TURN)
   await w.clock.advance(1)
   expect(w.prompts.map(item => item.model)).toEqual(['sonnet'])
+})
+
+test('the update sends a schema, and a schema the API rejects is retried once without it on the same model', async ($, on) => {
+  const REJECTED = { isAnswered: false, reason: 'api-error', status: 400, error: 'invalid_request', usage: { input_tokens: 0, output_tokens: 0 } }
+  let isFirst = true
+  const w = world(on, autoFiles(), () => (isFirst ? ((isFirst = false), REJECTED) : UPDATE('HANDOFF-PLAIN')))
+  await $.turn.complete(MAIN_TURN)
+  await w.clock.advance(1)
+  expect(w.prompts.map(item => [item.model, item.hasSchema])).toEqual([['sonnet', true], ['sonnet', false]])
+  expect(saved(w).handoff).toBe('HANDOFF-PLAIN')
+  const spend = JSON.parse(w.files.get('C:/home/.claude/mods-data/mod-wrap-up/spend.json') ?? '{}')
+  expect(Object.values(spend.schema ?? {})).toEqual([{ sonnet: { 'api-error 400': 1 } }])
 })
 
 const FULL = { options: { auto_compact: true, icons: 'safe' } } as const
@@ -1403,7 +1415,7 @@ test('after a clear, a related first prompt carries the handoff and shows Carrie
   expect(w.submitted[1]?.[0]).toContain('HANDOFF-ONE')
   const band = await $.ui.mount(BAND)
   expect(await band.find({ type: 'Text', text: 'Carried over: Build the orders API' })).toBeDefined()
-  expect(w.files.size).toBe(2)
+  expect([...w.files.keys()].filter(path => !path.endsWith('/spend.json'))).toHaveLength(2)
   expect(saved(w).sessions).toEqual(['s1', 's2'])
   await band.pointer({ type: 'down', x: 1, y: 0, button: 'left', in: 'wrap-up-switch' } as never)
   expect(await band.find({ type: 'Text', text: 'Fresh start' })).toBeDefined()
@@ -1563,7 +1575,7 @@ test('one chain keeps one ledger however the session folder moves', async ($, on
   w.flags.messages = [...w.flags.messages, { role: 'user', text: 'more', toolUses: [] }]
   await $.turn.complete(MAIN_TURN)
   await w.clock.advance(1)
-  expect([...w.files.keys()].filter(path => path.includes('/mod-wrap-up/') && !path.includes('/bridge/') && !path.includes('SKILL'))).toEqual([LEDGER_FILE, MD_FILE, LOG_FILE])
+  expect([...w.files.keys()].filter(path => path.includes('/mod-wrap-up/') && !path.includes('/bridge/') && !path.includes('SKILL') && !path.endsWith('/spend.json'))).toEqual([LEDGER_FILE, MD_FILE, LOG_FILE])
   expect(saved(w).decisions.map(item => item.text)).toEqual(['Use PostgreSQL, not MySQL', 'Cache with Redis'])
 })
 

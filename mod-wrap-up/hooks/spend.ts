@@ -9,7 +9,8 @@ const DAY_MS = 86_400_000
 type Counts = { calls: number; input: number; output: number; cacheRead: number; cacheWrite: number }
 // One bucket per model and maxTokens. The result names no stop reason and output can pass maxTokens, so a cut-off shows as a pile-up in one band or as an empty reply.
 type CapCounts = { calls: number; output: number; max: number; empty: number; bands: Record<Band, number> }
-type SpendFile = { days: Record<string, Record<string, Counts>>; capped: Record<string, Record<string, CapCounts>> }
+// Calls sent with a schema, per model, by outcome; a rejected schema answers with no usage, so only this section shows it.
+type SpendFile = { days: Record<string, Record<string, Counts>>; capped: Record<string, Record<string, CapCounts>>; schema: Record<string, Record<string, Record<string, number>>> }
 
 // Output as a multiple of the cap.
 const BANDS = ['<0.5', '0.5-1', '1', '1-2', '2-4', '>4'] as const
@@ -42,12 +43,18 @@ function recent<T>(source: unknown, oldest: string, read: (c: Record<string, unk
   return days
 }
 
-// Reads what is there, keeps only well-formed buckets from the last KEEP_DAYS days, and adds one call.
-export function withCall(raw: unknown, model: string, usage: Partial<ModelUsage> | undefined, now: number, cap?: number, isEmpty = false): SpendFile {
+// Reads what is there, keeps only well-formed buckets from the last KEEP_DAYS days, and adds one call: its usage when it has any, its schema outcome when it sent one.
+export function withCall(raw: unknown, model: string, usage: Partial<ModelUsage> | undefined, now: number, cap?: number, isEmpty = false, outcome?: string): SpendFile {
   const oldest = dayKey(now - (KEEP_DAYS - 1) * DAY_MS)
-  const file = raw && typeof raw === 'object' ? (raw as { days?: unknown; capped?: unknown }) : {}
+  const file = raw && typeof raw === 'object' ? (raw as { days?: unknown; capped?: unknown; schema?: unknown }) : {}
   const days = recent(file.days, oldest, c => ({ calls: count(c.calls), input: count(c.input), output: count(c.output), cacheRead: count(c.cacheRead), cacheWrite: count(c.cacheWrite) }))
   const capped = recent(file.capped, oldest, c => ({ calls: count(c.calls), output: count(c.output), max: count(c.max), empty: count(c.empty), bands: readBands(c.bands) }))
+  const schema = recent(file.schema, oldest, c => Object.fromEntries(Object.entries(c).map(([name, n]) => [name, count(n)])))
+  if (outcome) {
+    const outcomes = ((schema[dayKey(now)] ??= {})[model] ??= {})
+    outcomes[outcome] = (outcomes[outcome] ?? 0) + 1
+  }
+  if (!usage) return { days, capped, schema }
   const today = (days[dayKey(now)] ??= {})
   const was = (today[model] ??= { calls: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 })
   const output = count(usage?.output_tokens)
@@ -64,7 +71,17 @@ export function withCall(raw: unknown, model: string, usage: Partial<ModelUsage>
     if (isEmpty) bucket.empty += 1
     bucket.bands[bandOf(output, count(cap))] += 1
   }
-  return { days, capped }
+  return { days, capped, schema }
+}
+
+type Result = { usage?: Partial<ModelUsage>; isAnswered?: boolean; isSchemaApplied?: boolean; reason?: string; status?: number | null }
+
+// What became of a schema: null for a call that sent none, 'refused' when the engine threw before any answer.
+export function schemaOutcome(result: Result | null | undefined, hasSchema: boolean) {
+  if (!hasSchema) return undefined
+  if (!result) return 'refused'
+  if (result.isAnswered) return result.isSchemaApplied ? 'applied' : 'not-applied'
+  return result.reason === 'api-error' ? `api-error ${result.status ?? 'none'}` : String(result.reason ?? 'unknown')
 }
 
 async function configDir($: EngineInterface) {
@@ -77,16 +94,17 @@ async function configDir($: EngineInterface) {
 let queue: Promise<unknown> = Promise.resolve()
 
 // Records a finished call under the model that was asked for, and under its maxTokens when it had one; a failed or missing read starts a fresh file, a failed write is dropped.
-export function recordSpend($: EngineInterface, model: string, result: { usage?: Partial<ModelUsage>; reason?: string } | null | undefined, cap?: number) {
-  if (!result?.usage) return
-  const { usage } = result
-  if (!count(usage.input_tokens) && !count(usage.output_tokens) && !count(usage.cache_read_input_tokens) && !count(usage.cache_creation_input_tokens)) return
+export function recordSpend($: EngineInterface, model: string, result: Result | null | undefined, cap?: number, hasSchema = false) {
+  const usage = result?.usage
+  const hasUsage = Boolean(usage && (count(usage.input_tokens) || count(usage.output_tokens) || count(usage.cache_read_input_tokens) || count(usage.cache_creation_input_tokens)))
+  const outcome = schemaOutcome(result, hasSchema)
+  if (!hasUsage && !outcome) return
   queue = queue.then(async () => {
     try {
       const path = `${await configDir($)}/mods-data/${MOD}/spend.json`
       const raw = await $.fs.read(path).then(file => JSON.parse(String(file)) as unknown).catch(() => null)
       const now = await $.clock.now()
-      await $.fs.write(path, JSON.stringify(withCall(raw, model || 'unknown', usage, now, cap, result.reason === 'empty-reply')))
+      await $.fs.write(path, JSON.stringify(withCall(raw, model || 'unknown', hasUsage ? usage : undefined, now, cap, result?.reason === 'empty-reply', outcome)))
     } catch {
       // Spend is a courtesy: the mod works the same without it.
     }
