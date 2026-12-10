@@ -130,7 +130,7 @@ config:
     activationBorderColor: "#ffcb6b"
     errorBkgColor: "#1C2033"
     errorTextColor: "#EEEEFA"
-    fontFamily: "Mulish, system-ui, sans-serif"
+    fontFamily: '"Allo Moonlight", Inter, system-ui, sans-serif'
     fontSize: "14px"
 ---
 block-beta
@@ -451,7 +451,7 @@ config:
     arrowheadColor: "#7386d0"
     errorBkgColor: "#1C2033"
     errorTextColor: "#EEEEFA"
-    fontFamily: "Mulish, system-ui, sans-serif"
+    fontFamily: '"Allo Moonlight", Inter, system-ui, sans-serif'
     fontSize: "14px"
     sequenceNumberColor: "#0D0E17"
 ---
