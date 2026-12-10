@@ -59,6 +59,8 @@ function world(on: (event: string, handler: (...args: any[]) => unknown) => void
   })
   on('state.get', (_$: unknown, e: { plugin: string; key: string }) => ({ value: { value: e.plugin === 'mod-menu' ? (e.key === 'host' ? host : undefined) : store.get(`${e.plugin}.${e.key}`) } }))
   on('config.list', () => ({ value: [] }))
+  on('session.end', (_$: unknown, e: { sessionId: string }) => ({ sessionId: e.sessionId }))
+  on('turn.start', (_$: unknown, e: { turnId: string }) => ({ turnId: e.turnId }))
   on('tool.check', () => ({ decision: 'allow' }))
   on('tool.call', (_$: unknown, e: { command: string }) => {
     seen.ran.push(e.command)
@@ -291,6 +293,35 @@ test('afk pill: a pass with no end shows ∞', SAFE, async ($, on) => {
   const band = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
   expect(await wordsOf(band, 'blast-afk')).toBe(' ! ∞ ')
   await band.unmount()
+})
+
+// The host keeps $.state per session: a /clear starts the next one empty, so a reload there reads only what was saved after it.
+async function clearedInPlace($: any, store: Map<string, unknown>) {
+  await $.session.end({ reason: 'clear', sessionId: 's1', resume: {} } as never)
+  store.clear()
+  await $.turn.start({ text: '', turnId: 't2' })
+}
+
+test('afk pass: a clear in place saves the pass under the next session with its end time unchanged', SAFE, async ($, on) => {
+  const { clock, store } = world(on)
+  await typed($, 'pass 30')
+  const kept = store.get(`${PLUGIN}.afk`) as { until: number; total: number }
+  await clock.advance(5 * MINUTE)
+  await clearedInPlace($, store)
+  expect(store.get(`${PLUGIN}.afk`)).toEqual({ until: kept.until, total: 30 * MINUTE, ran: [] })
+  const band = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
+  expect(await wordsOf(band, 'blast-afk')).toBe(' ! 25 min ')
+  await band.unmount()
+})
+
+test('afk pass: a pass with no end stays endless across a clear in place, and an ended one is not brought back', SAFE, async ($, on) => {
+  const { store } = world(on)
+  await typed($, 'pass inf')
+  await clearedInPlace($, store)
+  expect((store.get(`${PLUGIN}.afk`) as { until: number }).until).toBe(-1)
+  await typed($, 'pass off')
+  await clearedInPlace($, store)
+  expect(store.get(`${PLUGIN}.afk`)).toBeUndefined()
 })
 
 // The pill with the pass off: its icon alone.

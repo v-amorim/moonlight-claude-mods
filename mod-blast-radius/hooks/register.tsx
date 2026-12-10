@@ -60,6 +60,8 @@ let afkTotal = 0
 let afkRan: string[] = []
 let afkTick = 0
 let isAfkLoaded = false
+// $.state is per session, so a /clear leaves the pass saved under the old one until the next turn saves it again.
+let isAfkCleared = false
 
 const MORE = 'blast-more'
 const DOES_MORE = 'blast-does-more'
@@ -1284,7 +1286,10 @@ export const register: Register = (on, options) => {
 
   // /clear ends the session and starts no new one, so the count starts again here.
   on('session.end', async ($, e, next) => {
-    if (e.reason === 'clear') keepChecks($, [])
+    if (e.reason === 'clear') {
+      keepChecks($, [])
+      isAfkCleared = true
+    }
     waiting.clear()
     toTell = []
     if (held?.isStored) held = null
@@ -1315,6 +1320,11 @@ export const register: Register = (on, options) => {
       working = true
       // session.start does not fire again after /clear, so each turn start settles the new session's time before its tools run.
       if (isBinning) await noteSession($)
+      if (isAfkCleared) {
+        isAfkCleared = false
+        await loadAfk($)
+        if (afkUntil !== 0) keepAfk($)
+      }
       $.ui.invalidate('ui.render')
     }
 
