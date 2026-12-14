@@ -338,9 +338,8 @@ test('the restore names the archive files beside the md, and the transcripts as 
   const ledger = { ...seeded(), transcripts: { s0: '/p/s0.jsonl' } }
   const context = restoreContext(ledger, '/d/s1.md', undefined, [], 0, ['/d/s1.archive.md', '/d/s1.archive-2.md'])
   expect(context).toContain('/d/s1.archive.md, /d/s1.archive-2.md')
-  expect(context).toContain('/p/s0.jsonl')
-  expect(context).toMatch(/never decided/)
-  expect(restoreContext(ledger, '/d/s1.md', undefined, [], 0, [], ['/p/x.jsonl'])).toContain('/p/x.jsonl')
+  expect(context).toMatch(/never decided.*"## Transcripts" in \/d\/s1\.md/)
+  expect(context).not.toContain('.jsonl')
   expect(restoreContext(seeded(), '/d/s1.md')).not.toMatch(/archive|transcript/i)
 })
 
@@ -2116,7 +2115,7 @@ test('the handoff at the mark records this session\'s transcript path in the led
   expect(w.files.get(MD_FILE)).toContain(`## Transcripts\n- s1: ${TRANSCRIPT}`)
 })
 
-test('the restore sent at the mark names the chain\'s archive file and this session\'s transcript', FULL, async ($, on) => {
+test('the restore sent at the mark names the chain\'s archive file and points to the transcripts in the md, not their paths', FULL, async ($, on) => {
   const files = autoFiles()
   files.set(ARCHIVE_FILE, 'OLD ARCHIVE\n')
   const { w, band } = await atTheMark($, on, files, undefined, { 'transcript:s1': { path: TRANSCRIPT, at: 0 } })
@@ -2124,7 +2123,8 @@ test('the restore sent at the mark names the chain\'s archive file and this sess
   await w.clock.advance(1)
   await band.unmount()
   expect(w.submittedText[0]).toContain(ARCHIVE_FILE)
-  expect(w.submittedText[0]).toContain(TRANSCRIPT)
+  expect(w.submittedText[0]).toContain('"## Transcripts"')
+  expect(w.submittedText[0]).not.toContain(TRANSCRIPT)
 })
 
 const RECALL_LEAD = 'From this chain\'s ledger, these entries may answer the message:'

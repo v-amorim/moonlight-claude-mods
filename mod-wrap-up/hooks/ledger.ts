@@ -513,7 +513,7 @@ const olderRunsLine = (older: GatesRun[]) =>
   older.length ? `${plural(older.length, 'older gates run')} ${older.length === 1 ? 'is' : 'are'} unfinished under ${older[0]!.dir.replace(/\/[^/]+\/[^/]+$/, '')}; adopt one only if the work touches it.` : ''
 
 // What the next prompt carries after a compaction or a carried clear, stated as facts: the handoff, then open tasks and live decisions inlined up to a word cap.
-export function restoreContext(ledger: Ledger, mdPath: string, cap = RESTORE_WORDS, runs: GatesRun[] = [], now = Date.now(), archives: string[] = [], transcripts: string[] = Object.values(ledger.transcripts)) {
+export function restoreContext(ledger: Ledger, mdPath: string, cap = RESTORE_WORDS, runs: GatesRun[] = [], now = Date.now(), archives: string[] = []) {
   let skipped = 0
   // Once one item misses its budget every later one is only counted, so each list shows a prefix.
   const take = (items: { id: string; text: string }[], budget: number) => {
@@ -548,7 +548,8 @@ export function restoreContext(ledger: Ledger, mdPath: string, cap = RESTORE_WOR
     `Decisions in force, from the ledger:\n${decisionLines}`,
     skipped ? `${skipped} more ${skipped === 1 ? 'open task or decision is' : 'open tasks and decisions are'} in ${mdPath}, not shown here.` : '',
     `The ledger also holds ${plural(ledger.problems.length, 'problem')}, ${plural(ledger.ideas.length, 'idea')}, ${plural(ledger.picks.length, 'pick')}, not shown here. Before proposing an option, changing a look, retrying a fix or answering what is next, search ${mdPath} for the topic with Grep and read only the matching lines.${archives.length ? ` Done tasks, replaced decisions and settled items moved out of it are in ${archives.join(', ')}; search those too.` : ''} The ledger beats this handoff when they disagree.`,
-    transcripts.length ? `Before saying something was never decided or never discussed, grep the earlier session transcripts of this work: ${transcripts.join(', ')}.` : '',
+    // The paths stay in the md: one per session, they would outgrow the rest of the restore.
+    Object.keys(ledger.transcripts).length ? `Before saying something was never decided or never discussed, grep the earlier session transcripts of this work, listed under "## Transcripts" in ${mdPath}.` : '',
     'Ids such as t5 or d12 are the ledger\'s own labels and mean nothing to the person. In replies, name each item in plain words and never cite its id.',
   ]
     .filter(Boolean)
