@@ -779,22 +779,17 @@ function holdCard({ Box, Button, Client, Input, Text }: Elements & { Button: (pr
   )
 }
 
-// With every answer a Run the quiet chip says "approved"; a Cancel among them makes it "answered", which stays true.
+// With every answer a Run the answered commands read "approved"; a Cancel among them makes it "answered", which stays true.
 const isAllRun = (chips: Waiting[]) => chips.every(each => each.answer?.decision === 'run')
 const quietWords = (chips: Waiting[]) => (isAllRun(chips) ? text.waiting.approved : text.waiting.answered)
 const quietNote = (chips: Waiting[]) => (isAllRun(chips) ? text.waiting.approvedNote : text.waiting.answeredNote)
 
-// The chip at the right end of the pill row: an alert icon, the words in on-surface, on surface-3. `count` shows only the icon and the number.
-function waitChip({ Box, Client, Text }: Pick<Elements, 'Box' | 'Client' | 'Text'>, mode: 'full' | 'count', chips: Waiting[]) {
-  const open = chips.filter(each => !each.answer)
-  const isQuiet = open.length === 0
-  const count = isQuiet ? chips.length : open.length
-  const words = isQuiet ? quietWords(chips) : text.waiting.approve
-  const label = fill(count === 1 ? words.one : words.many, { n: count })
-  const tip = isQuiet
-    ? { glyph: bare(look.glyph.ok), label, text: quietNote(chips) }
-    : { glyph: bare(look.glyph.warn), label, text: fill(text.waiting.tip, { command: oneLine(open[0]!.held.command) }) }
-  const tone = isQuiet ? { color: THEME.muted, lead: look.glyph.ok, leadColor: THEME.good } : { color: THEME.onSurface, lead: look.glyph.warn, leadColor: THEME.alert }
+// The chip at the right end of the pill row for unanswered commands: an alert icon, the words in on-surface, on surface-3. `count` shows only the icon and the number.
+function waitChip({ Box, Client, Text }: Pick<Elements, 'Box' | 'Client' | 'Text'>, mode: 'full' | 'count', open: Waiting[]) {
+  const count = open.length
+  const label = fill(count === 1 ? text.waiting.approve.one : text.waiting.approve.many, { n: count })
+  const tip = { glyph: bare(look.glyph.warn), label, text: fill(text.waiting.tip, { command: oneLine(open[0]!.held.command) }) }
+  const tone = { color: THEME.onSurface, lead: look.glyph.warn, leadColor: THEME.alert }
   const props = { id: WAIT_CHIP, label: mode === 'full' ? label : String(count), isOpen: true, bg: THEME.surface3, ...tone, nerd: look.nerd, still, tip, ...(mode === 'full' ? { compact: false } : {}) } satisfies EntryProps
   return pill({ Box, Text }, look.nerd, THEME.surface3, <Client key={WAIT_CHIP} module="./entry.tsx" height={1} props={props} />, `${WAIT_CHIP}-pill`)
 }
@@ -1137,10 +1132,17 @@ async function passAway($: EngineInterface, next: { signal: AbortSignal }, risk:
   return { deny }
 }
 
-// The AFK pill: while the pass runs its time left and Off; while off its icon alone, which opens the lengths to start one. Then the ran chip, once a pass ended.
-function afkReadouts({ Box, Client, Text }: Pick<Elements, 'Box' | 'Client' | 'Text'>, now: number, labels: LabelsMode): unknown[] {
+const clockGlyph = () => (look.nerd ? String.fromCodePoint(0xf017) : '◷')
+const countCells = (counts: NonNullable<ChoiceProps['counts']>) => counts.reduce((sum, count) => sum + 1 + [...count.glyph].length + count.text.length, 0)
+
+// The AFK pill also carries the answered commands Claude has not asked for again, so they take no chip of their own.
+function afkReadouts({ Box, Client, Text }: Pick<Elements, 'Box' | 'Client' | 'Text'>, now: number, labels: LabelsMode, answered: Waiting[]): unknown[] {
   const lead = bare(look.glyph.warn)
   const pillOf = (props: ChoiceProps) => <Box key={`${AFK_CHIP}-pill`} flexDirection="row"><Client key={AFK_CHIP} module="./choice.tsx" height={1} props={props} /></Box>
+  const waitCount = answered.length === 0 ? [] : [{ glyph: clockGlyph(), glyphColor: THEME.accent, text: String(answered.length) }]
+  const words = answered.length === 0 ? null : quietWords(answered)
+  const headTip = (label: string, tipText: string) =>
+    words ? { glyph: clockGlyph(), label: fill(answered.length === 1 ? words.one : words.many, { n: answered.length }), text: `${quietNote(answered)} ${tipText}` } : { glyph: lead, label, text: tipText }
   if (isAfkOn(now)) {
     const fold = labels === 'never' ? { compact: true } : labels === 'auto' ? { compact: false } : {}
     const forever = afkUntil === Infinity
@@ -1148,28 +1150,28 @@ function afkReadouts({ Box, Client, Text }: Pick<Elements, 'Box' | 'Client' | 'T
     const lengths = AFK_MINUTES.map(n => ({ id: `${AFK_CHIP}-${n}`, label: fill(text.afk.minutes, { n }), isOn: !forever && afkTotal === n * MINUTE }))
     const options = [...lengths, { id: `${AFK_CHIP}-inf`, label: text.afk.forever, isOn: forever }, { id: `${AFK_CHIP}-off`, label: text.afk.off }]
     const tips = [
-      { glyph: lead, label, text: text.afk.tipHead },
+      headTip(label, text.afk.tipHead),
       ...lengths.map(each => ({ glyph: lead, label: each.label, text: fill(text.afk.tipLength, { time: each.label }) })),
       { glyph: lead, label: text.afk.forever, text: text.afk.tipForever },
       { glyph: lead, label: text.afk.off, text: text.afk.tipOff },
     ]
     // The lead takes a space and its glyph before the label.
-    return [pillOf({ id: AFK_CHIP, label, options, mode: null, bg: THEME.surface3, nerd: look.nerd, isIdle: true, still, tips, lead, leadColor: THEME.alert, icon: lead, cells: 2 + choiceCells(label, look.nerd), ...fold })]
+    return [pillOf({ id: AFK_CHIP, label, options, mode: null, bg: THEME.surface3, nerd: look.nerd, isIdle: true, still, tips, lead, leadColor: THEME.alert, icon: lead, cells: 2 + choiceCells(label, look.nerd) + countCells(waitCount), counts: waitCount, ...fold })]
   }
   const lengths = AFK_MINUTES.map(n => ({ id: `${AFK_CHIP}-${n}`, label: fill(text.afk.minutes, { n }) }))
   const ran = afkRan.length
   const clear = ran === 0 ? [] : [{ id: `${AFK_CHIP}-clear`, label: fill(ran === 1 ? text.afk.clear.one : text.afk.clear.many, { n: ran }) }]
   const head = ran === 0 ? text.afk.tipOffHead : fill(text.afk.ranTip, { n: ran, command: oneLine(afkRan[ran - 1]!) })
   const tips = [
-    { glyph: lead, label: text.afk.offLabel, text: head },
+    headTip(text.afk.offLabel, head),
     ...lengths.map(each => ({ glyph: lead, label: each.label, text: fill(text.afk.tipStart, { time: each.label }) })),
     { glyph: lead, label: text.afk.forever, text: text.afk.tipStartForever },
     ...clear.map(each => ({ glyph: lead, label: each.label, text: fill(text.afk.tipClear, { n: ran }) })),
   ]
-  const count = ran === 0 ? undefined : { glyph: bare(look.glyph.ok), glyphColor: THEME.good, text: String(ran) }
-  // The caps on Nerd, a space and the glyph, then the count's space, glyph and digits, then the head's one trailing space.
-  const cells = (look.nerd ? 2 : 0) + 3 + (count ? 1 + [...count.glyph].length + count.text.length : 0)
-  return [pillOf({ id: AFK_CHIP, label: '', options: [...lengths, { id: `${AFK_CHIP}-inf`, label: text.afk.forever }, ...clear], mode: null, bg: THEME.surface3, nerd: look.nerd, isIdle: true, still, tips, lead, leadColor: AFK_OFF_COLOR, cells, ...(count ? { count } : {}) })]
+  const counts = [...(ran === 0 ? [] : [{ glyph: bare(look.glyph.ok), glyphColor: THEME.good, text: String(ran) }]), ...waitCount]
+  // The caps on Nerd, a space and the glyph, then each count's space, glyph and digits, then the head's one trailing space.
+  const cells = (look.nerd ? 2 : 0) + 3 + countCells(counts)
+  return [pillOf({ id: AFK_CHIP, label: '', options: [...lengths, { id: `${AFK_CHIP}-inf`, label: text.afk.forever }, ...clear], mode: null, bg: THEME.surface3, nerd: look.nerd, isIdle: true, still, tips, lead, leadColor: AFK_OFF_COLOR, cells, counts })]
 }
 
 // PowerShell and Monitor run shell commands too, so they pass the same checks; only Bash's rm is rewritten to the bin.
@@ -1538,7 +1540,9 @@ export const register: Register = (on, options) => {
     const hasAfk = isEnabled
     const drawRow = async (group: unknown[], row: unknown[], rest: unknown[], tip: unknown) => {
       const labels = labelsOf((await $.state.get({ plugin: 'mod-menu', key: 'labels' }).catch(() => undefined))?.value)
-      const readouts = (mode: 'full' | 'count') => [...afkReadouts({ Box, Client, Text }, now, labels), ...(chips.length > 0 ? [waitChip({ Box, Client, Text }, mode, chips)] : [])]
+      const answered = chips.filter(each => each.answer)
+      const open = chips.filter(each => !each.answer)
+      const readouts = (mode: 'full' | 'count') => [...afkReadouts({ Box, Client, Text }, now, labels, answered), ...(open.length > 0 ? [waitChip({ Box, Client, Text }, mode, open)] : [])]
       // mod-menu draws the chip in the one shared row and fits that row itself.
       const hosted = (await $.state.get({ plugin: 'mod-menu', key: 'host' }).catch(() => undefined))?.value === true
       if (hosted) return pillRow({ Box, Client, Text }, look.nerd, group, [...row, hiddenReadouts({ Box }, readouts(labels === 'never' ? 'count' : 'full'))], rest, tip, e.props.bodyColumns)

@@ -97,6 +97,13 @@ const colorOfWords = (node: unknown, spoken: string): string | undefined => {
 }
 const wordsOf = async (band: any, key: string) => words(await band.drawn({ in: key }))
 const textOf = async (band: any, pattern: RegExp) => (await band.find({ type: 'Text', text: pattern }))?.text as string | undefined
+// The count after the clock mark in the AFK pill: the answered commands still waiting for Claude.
+const CLOCK_COUNT = new RegExp(`[${String.fromCodePoint(0xf017)}◷](\\d+)`)
+const answeredCount = async (band: any) => {
+  if (!(await band.find({ key: 'blast-afk' }))) return 0
+  const found = (await wordsOf(band, 'blast-afk')).match(CLOCK_COUNT)
+  return found ? Number(found[1]) : 0
+}
 
 const holding = async (seen: { argv: string[] }) => {
   for (let tries = 0; tries < 200 && seen.argv.length === 0; tries++) await sleep(10)
@@ -279,9 +286,10 @@ test('a click reopens the card; Run is stored and the next identical call passes
 
   await click(band, 'blast-run')
   await band.redraw()
-  // Answered, but not used yet: the card is gone, the chip stays.
+  // Answered, but not used yet: the card and the chip are gone, the AFK pill counts it.
   expect(await band.find({ key: 'blast-run' })).toBeUndefined()
-  expect(await band.find({ key: 'blast-wait' })).toBeDefined()
+  expect(await band.find({ key: 'blast-wait' })).toBeUndefined()
+  expect(await answeredCount(band)).toBe(1)
 
   seen.argv.length = 0
   const result = await $.tool.call({ tool: 'Bash', command: COMMAND })
@@ -290,7 +298,7 @@ test('a click reopens the card; Run is stored and the next identical call passes
   // No new hold: the call never reached the preview.
   expect(seen.argv).toEqual([])
   await band.redraw()
-  expect(await band.find({ key: 'blast-wait' })).toBeUndefined()
+  expect(await answeredCount(band)).toBe(0)
 
   // The stored answer is used up: the same command held again.
   const again = $.tool.call({ tool: 'Bash', command: COMMAND })
@@ -309,7 +317,8 @@ test('a stored Cancel with a reason refuses the next identical call with that re
   await click(band, 'blast-cancel')
   await band.input({ key: 'blast-reason', text: 'wrong folder', kind: 'submit' })
   await band.redraw()
-  expect(await band.find({ key: 'blast-wait' })).toBeDefined()
+  expect(await band.find({ key: 'blast-wait' })).toBeUndefined()
+  expect(await answeredCount(band)).toBe(1)
 
   seen.argv.length = 0
   const result = JSON.stringify(await $.tool.call({ tool: 'Bash', command: COMMAND }))
@@ -318,7 +327,7 @@ test('a stored Cancel with a reason refuses the next identical call with that re
   expect(result).toContain('Reason: Recursive deletion')
   expect(seen.argv).toEqual([])
   await band.redraw()
-  expect(await band.find({ key: 'blast-wait' })).toBeUndefined()
+  expect(await answeredCount(band)).toBe(0)
   await band.unmount()
 })
 
@@ -336,7 +345,8 @@ test('a stored answer matches the exact command text only', IDLE, async ($, on) 
   await click(band, 'blast-cancel')
   await band.input({ key: 'blast-reason', text: '', kind: 'submit' })
   await other
-  expect(await band.find({ key: 'blast-wait' })).toBeDefined()
+  await band.redraw()
+  expect(await answeredCount(band)).toBe(1)
   await band.unmount()
 })
 
@@ -371,8 +381,8 @@ test('the chip counts only the unanswered commands', { options: { idle: '10 min'
   await band.unmount()
 })
 
-for (const [icons, glyph] of [['nerd', String.fromCodePoint(0xeab2)], ['safe', '✓']] as const) {
-  test(`icons=${icons}: once every command is answered the chip is quiet: a check, muted words, surface-3`, { options: { idle: '10 min', icons } }, async ($, on) => {
+for (const [icons, clockGlyph] of [['nerd', String.fromCodePoint(0xf017)], ['safe', '◷']] as const) {
+  test(`icons=${icons}: once every command is answered the chip goes and the AFK pill shows a clock and the count`, { options: { idle: '10 min', icons } }, async ($, on) => {
     const { seen, clock } = world(on)
     await timeOut($, clock, seen)
     const band = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
@@ -381,17 +391,15 @@ for (const [icons, glyph] of [['nerd', String.fromCodePoint(0xeab2)], ['safe', '
     await band.unmount()
     // A fresh mount: the pointer rests nowhere, so no hover tint.
     const quiet = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
-    expect(await wordsOf(quiet, 'blast-wait')).toBe(` ${glyph} Approved · waiting for Claude `)
-    const tree = await quiet.drawn({ in: 'blast-wait' })
-    expect(colorOfWords(tree, 'Approved')).toBe(THEME.muted)
-    expect(JSON.stringify(tree)).toContain(THEME.good)
-    expect(JSON.stringify(tree)).toContain(THEME.surface3)
-    expect(JSON.stringify(tree)).not.toContain(THEME.alert)
+    expect(await quiet.find({ key: 'blast-wait' })).toBeUndefined()
+    const pill = await wordsOf(quiet, 'blast-afk')
+    expect(pill).toContain(` ${clockGlyph}1`)
+    expect(pill).not.toContain('Approved')
     await quiet.unmount()
   })
 }
 
-test('several answered Runs read "2 approved"', { options: { idle: '10 min', icons: 'safe' } }, async ($, on) => {
+test('several answered Runs count in the AFK pill', { options: { idle: '10 min', icons: 'safe' } }, async ($, on) => {
   const { seen, clock } = world(on)
   await timeOut($, clock, seen)
   seen.argv.length = 0
@@ -402,26 +410,26 @@ test('several answered Runs read "2 approved"', { options: { idle: '10 min', ico
   await click(band, 'blast-wait')
   await click(band, 'blast-run')
   await band.redraw()
-  expect(await wordsOf(band, 'blast-wait')).toBe(' ✓ 2 approved · waiting for Claude ')
+  expect(await band.find({ key: 'blast-wait' })).toBeUndefined()
+  expect(await wordsOf(band, 'blast-afk')).toContain(' ◷2')
   await band.unmount()
 })
 
-test('a Cancel among the answers words the chip "answered", which stays true', { options: { idle: '10 min', icons: 'safe' } }, async ($, on) => {
+test('with one answered and one open, the Approve chip stays and the AFK pill counts the answered one', { options: { idle: '10 min', icons: 'safe' } }, async ($, on) => {
   const { seen, clock } = world(on)
   await timeOut($, clock, seen)
+  seen.argv.length = 0
+  await timeOut($, clock, seen, 'rm -rf build/a.js')
   const band = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
   await click(band, 'blast-wait')
-  await click(band, 'blast-cancel')
-  await band.input({ key: 'blast-reason', text: '', kind: 'submit' })
+  await click(band, 'blast-run')
   await band.redraw()
-  expect(await wordsOf(band, 'blast-wait')).toBe(' ✓ Answered · waiting for Claude ')
-  await click(band, 'blast-wait')
-  await band.redraw()
-  expect(await textOf(band, /Answered\. Claude is told when it asks for it again\./)).toBeDefined()
+  expect(await wordsOf(band, 'blast-wait')).toBe(' ! Approve 1 command ')
+  expect(await wordsOf(band, 'blast-afk')).toContain(' ◷1')
   await band.unmount()
 })
 
-test('a click on the quiet chip toasts and opens no card; its hover tip says the same', { options: { idle: '10 min', icons: 'safe' } }, async ($, on) => {
+test('the AFK pill tip names the answered commands: "approved" with every Run, "answered" with a Cancel', { options: { idle: '10 min', icons: 'safe' } }, async ($, on) => {
   const { seen, clock } = world(on)
   await timeOut($, clock, seen)
   const band = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
@@ -430,18 +438,24 @@ test('a click on the quiet chip toasts and opens no card; its hover tip says the
   await band.unmount()
 
   const quiet = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
-  await quiet.pointer({ type: 'enter', x: 1, y: 0, in: 'blast-wait' })
+  await quiet.pointer({ type: 'enter', x: 1, y: 0, in: 'blast-afk' })
   await quiet.redraw()
   expect(await textOf(quiet, /^Approved · waiting for Claude:/)).toBeDefined()
   expect(await textOf(quiet, /Approved\. It runs when Claude asks for it again\./)).toBeDefined()
-  await quiet.pointer({ type: 'leave', x: 1, y: 0, in: 'blast-wait' })
-
-  await click(quiet, 'blast-wait')
-  await quiet.redraw()
-  expect(await quiet.find({ key: 'blast-run' })).toBeUndefined()
-  expect(await quiet.find({ key: 'blast-cancel' })).toBeUndefined()
-  expect(await textOf(quiet, /Approved\. It runs when Claude asks for it again\./)).toBeDefined()
   await quiet.unmount()
+
+  seen.argv.length = 0
+  await timeOut($, clock, seen, 'rm -rf build/a.js')
+  const again = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
+  await click(again, 'blast-wait')
+  await click(again, 'blast-cancel')
+  await again.input({ key: 'blast-reason', text: '', kind: 'submit' })
+  await again.redraw()
+  expect(await again.find({ key: 'blast-wait' })).toBeUndefined()
+  await again.pointer({ type: 'enter', x: 1, y: 0, in: 'blast-afk' })
+  await again.redraw()
+  expect(await textOf(again, /^2 answered · waiting for Claude:/)).toBeDefined()
+  await again.unmount()
 })
 
 const nudgeFor = (command: string) =>
@@ -532,11 +546,12 @@ test('the retry applies the stored Run at once and the chip is gone', IDLE, asyn
   await click(band, 'blast-run')
   await sleep(20)
   expect(seen.sent.length).toBe(1)
-  expect(await band.find({ key: 'blast-wait' })).toBeDefined()
+  await band.redraw()
+  expect(await answeredCount(band)).toBe(1)
   await $.tool.call({ tool: 'Bash', command: COMMAND })
   expect(seen.ran).toBe(1)
   await band.redraw()
-  expect(await band.find({ key: 'blast-wait' })).toBeUndefined()
+  expect(await answeredCount(band)).toBe(0)
   await band.unmount()
 })
 
