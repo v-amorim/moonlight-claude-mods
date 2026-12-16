@@ -43,4 +43,6 @@ Continuing from a previous session. Read this, then act on "Next step".
 
 **Unfinished gates runs:** when the session works from an /execute gates run, give its session id and the `--adopt` command. Adopting it is the first command of the new session, before the next step. `none` otherwise.
 
+**Active skills:** the name of every skill the session works under, comma-separated and without a slash (`show-me, tidy`), so the next session rereads each SKILL.md in full before acting. The `skill-reread` hook reads this line. `none` when no skill is active.
+
 **Next step:** the single action to take first. When it is "wait for the user", it comes after reading the file named under "Waiting on the user".
