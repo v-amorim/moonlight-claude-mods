@@ -17,7 +17,7 @@ import text from './text'
 import { fill, MARK, THEME } from './theme'
 import type { RowProps } from './timeline'
 import { TOAST_MS, ToastList, toastCards } from './toasts'
-import { bytesOf, CHUNK_BYTES, chunkArgv, feedLines, utf8Length, WHOLE_READ_BYTES } from './transcript'
+import { bytesOf, CHUNK_BYTES, feedLines, utf8Length, WHOLE_READ_BYTES } from './transcript'
 
 // The settings (userConfig), fixed per activation: a change reloads the mod.
 let iconMode: IconMode = 'auto'
@@ -244,14 +244,9 @@ async function findTranscript($: EngineInterface) {
   return ''
 }
 
-// $.fs.read takes a whole file up to 4 MiB and cannot seek, so past that, and for any read from an offset, a process prints the bytes.
 async function readBytes($: EngineInterface, path: string, from: number, length: number) {
-  if (from === 0) {
-    const whole = await $.fs.read(path, { as: 'bytes' }).catch(() => null)
-    if (whole) return bytesOf(whole.base64)
-  }
-  const { stdout } = await $.process.run(chunkArgv(path, from, length)).catch(() => ({ stdout: '' }))
-  return bytesOf(stdout)
+  const read = await $.fs.read(path, { as: 'bytes', offset: from, length }).catch(() => null)
+  return bytesOf(read?.base64 ?? '')
 }
 
 // The prompts numbered as the transcript numbers them. Each check reads only the bytes written since the last one, so /rewind and a late load still change the live branch as the file grows.

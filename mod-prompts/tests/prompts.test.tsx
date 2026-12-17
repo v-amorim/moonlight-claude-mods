@@ -448,7 +448,7 @@ test('a card that holds its whole prompt has no count', async ($, on) => {
 })
 
 // One process that switches sessions; each session's transcript sits under its store key.
-// isBig: the file reads as past one fs.read's 4 MiB, so the host refuses fs.read and tail.ts's process reads it; reads: each process read's start.
+// isBig: the file reads as past one fs.read's 4 MiB, so the host refuses a whole fs.read and the mod reads ranges; reads: each ranged read's start.
 function sessions(on: any, files: Record<string, string>) {
   const w = { session: 'a', files, isOpen: false, isBig: false, reads: [] as number[] }
   on('store.get', (_$: unknown, e: { key: string }) => ({ value: e.key.startsWith('transcript:') ? `/t/${e.key.slice('transcript:'.length)}.jsonl` : undefined }))
@@ -456,14 +456,14 @@ function sessions(on: any, files: Record<string, string>) {
   on('session.id', () => ({ value: w.session }))
   const idOf = (path: string) => path.replace(/\\/g, '/').match(/\/([^/]+)\.jsonl$/)?.[1] ?? ''
   on('fs.stat', (_$: unknown, e: { path: string }) => ({ value: { kind: 'file', size: w.isBig ? 5 * 1024 * 1024 : new TextEncoder().encode(w.files[idOf(e.path)] ?? '').length, mtimeMs: 0, isLink: false } }))
-  on('fs.read', (_$: unknown, e: { path: string }) => {
+  on('fs.read', (_$: unknown, e: { path: string; offset?: number; length?: number }) => {
+    if (e.length !== undefined) {
+      const from = e.offset ?? 0
+      w.reads.push(from)
+      return { value: { base64: btoaBytes(new TextEncoder().encode(w.files[idOf(e.path)] ?? '').subarray(from, from + e.length)) } }
+    }
     if (w.isBig) throw new Error('over 4 MiB')
     return { value: w.files[idOf(e.path)] ?? '' }
-  })
-  on('process.run', (_$: unknown, e: { argv: string[] }) => {
-    const from = Number(e.argv[e.argv.length - 2]) - 1
-    w.reads.push(from)
-    return { value: { exitCode: 0, stdout: btoaBytes(new TextEncoder().encode(w.files[idOf(e.argv[e.argv.length - 3]!)] ?? '').subarray(from)), stderr: '' } }
   })
   on('ui.panes', () => ({ value: w.isOpen ? [{ id: 'prompts', isPlaced: true }] as never : [] }))
   on('ui.open', () => {

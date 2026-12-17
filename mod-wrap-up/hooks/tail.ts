@@ -4,15 +4,6 @@ export const CHUNK_BYTES = 1024 * 1024
 
 const BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
 
-// The command that prints `length` bytes of `path` from byte `from` as base64. Windows reads through PowerShell, elsewhere through tail and head.
-export function chunkArgv(path: string, from: number, length: number): string[] {
-  if (/^[A-Za-z]:|\\/.test(path)) {
-    const quoted = path.replace(/'/g, "''")
-    return ['powershell', '-NoProfile', '-NonInteractive', '-Command', `$s = [IO.File]::OpenRead('${quoted}'); try { [void]$s.Seek(${from}, 'Begin'); $b = [byte[]]::new(${length}); $n = $s.Read($b, 0, $b.Length); [Convert]::ToBase64String($b, 0, $n) } finally { $s.Dispose() }`]
-  }
-  return ['sh', '-c', 'tail -c +"$2" "$1" | head -c "$3" | base64 | tr -d "\\n"', 'sh', path, String(from + 1), String(length)]
-}
-
 // Decodes base64 by hand: the mod runtime does not promise atob.
 export function bytesOf(base64: string): Uint8Array {
   const clean = base64.replace(/[^A-Za-z0-9+/]/g, '')

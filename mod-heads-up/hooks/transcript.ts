@@ -2,7 +2,7 @@
 // Reads the session transcript a chunk at a time from a byte offset. Pure: no engine calls, so the reads stay in register.tsx.
 import { PromptNumbers } from './prompts'
 
-// Bytes per process read: base64 grows a third, so the output stays under the 4 MiB the process result keeps.
+// Bytes per ranged fs.read, under its 4 MiB cap.
 export const CHUNK_BYTES = 2 * 1024 * 1024
 
 // One fs.read takes a file up to this size.
@@ -25,15 +25,6 @@ export function utf8Length(text: string) {
 
 const LINE_END = 10
 const BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
-
-// The command that prints `length` bytes of `path` from byte `from`, as base64 so no byte is lost in decoding. Windows reads through PowerShell, elsewhere through tail and head.
-export function chunkArgv(path: string, from: number, length: number): string[] {
-  if (/^[A-Za-z]:|\\/.test(path)) {
-    const quoted = path.replace(/'/g, "''")
-    return ['powershell', '-NoProfile', '-NonInteractive', '-Command', `$s = [IO.File]::OpenRead('${quoted}'); try { [void]$s.Seek(${from}, 'Begin'); $b = [byte[]]::new(${length}); $n = $s.Read($b, 0, $b.Length); [Convert]::ToBase64String($b, 0, $n) } finally { $s.Dispose() }`]
-  }
-  return ['sh', '-c', 'tail -c +"$2" "$1" | head -c "$3" | base64 | tr -d "\\n"', 'sh', path, String(from + 1), String(length)]
-}
 
 // Decodes base64 by hand: the mod runtime does not promise atob.
 export function bytesOf(base64: string): Uint8Array {

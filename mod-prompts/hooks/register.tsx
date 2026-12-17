@@ -11,7 +11,7 @@ import { relayedTo } from './relay'
 import { openSetting, settingChoice, settingsBody } from './settings'
 import { TOAST_MS, ToastList, toastCards } from './toasts'
 import { promptsOf, promptText, rowKey, targetOf, TranscriptRows, type Prompt } from './prompts'
-import { bytesOf, CHUNK_BYTES, chunkArgv, utf8Length } from './tail'
+import { bytesOf, CHUNK_BYTES, utf8Length } from './tail'
 import { headOf, NAMES_SCHEMA, NAMES_SYSTEM, namesPrompt, ownTitle, parseProposals, readChain, resumeArgv, resumeCommand, rowTitle, type ChainSession, whenOf } from './chain'
 import { GUTTER, timelineRows, type TimelineMessage, type TimelineProps } from './timeline'
 import { fill, MARK, THEME } from './theme'
@@ -272,7 +272,7 @@ async function readFrom($: EngineInterface, path: string, from: number, size: nu
   }
   if (from > 0) {
     const parts: Uint8Array[] = []
-    for (let at = from; at < size; at += CHUNK_BYTES) parts.push(bytesOf((await $.process.run(chunkArgv(path, at, Math.min(CHUNK_BYTES, size - at)))).stdout))
+    for (let at = from; at < size; at += CHUNK_BYTES) parts.push(bytesOf((await $.fs.read(path, { as: 'bytes', offset: at, length: Math.min(CHUNK_BYTES, size - at) })).base64))
     const bytes = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0))
     parts.reduce((at, part) => (bytes.set(part, at), at + part.length), 0)
     return new TextDecoder().decode(bytes)

@@ -58,7 +58,7 @@ function setup(on: any, { reply = () => answered(FULL), below, isUnplaced, gate,
   const completes: { model: string; effort?: string; prompt: string }[] = []
   const fills: { text: string; mode?: string }[] = []
   const states = new Map<string, unknown>()
-  const reads: { path: string; as?: string }[] = []
+  const reads: { path: string; as?: string; offset?: number; length?: number }[] = []
   const runs: string[][] = []
   let panes: { id: string; isPlaced: boolean }[] = []
   let draft = ''
@@ -118,19 +118,18 @@ function setup(on: any, { reply = () => answered(FULL), below, isUnplaced, gate,
   on('command.register', () => ({ value: undefined }))
   on('config.list', () => ({ value: [] }))
   on('fs.stat', (_$: unknown, e: { path: string }) => (isTranscript(e.path) ? { value: { kind: 'file', size: encoder.encode(transcript()).length, mtimeMs: 0, isLink: false } } : { deny: 'no file' }))
-  on('fs.read', (_$: unknown, e: { path: string; as?: string }) => {
-    reads.push({ path: e.path, as: e.as })
+  on('fs.read', (_$: unknown, e: { path: string; as?: string; offset?: number; length?: number }) => {
+    reads.push({ path: e.path, as: e.as, offset: e.offset, length: e.length })
     if (!isTranscript(e.path)) return { deny: 'no file' }
     if (e.as !== 'bytes') return { value: transcript() }
-    if (oversize) return { deny: 'the file is over 4 MiB' }
-    return { value: { base64: base64Of(encoder.encode(transcript())) } }
+    if (oversize && e.length === undefined) return { deny: 'the file is over 4 MiB' }
+    const from = e.offset ?? 0
+    const slice = encoder.encode(transcript()).subarray(from, e.length === undefined ? undefined : from + e.length)
+    return { value: { base64: base64Of(slice) } }
   })
-  // The POSIX form of a read from an offset: sh -c script sh path, from plus one, length.
   on('process.run', (_$: unknown, e: { argv: string[] }) => {
     runs.push(e.argv)
-    const from = Number(e.argv[5]) - 1
-    const slice = encoder.encode(transcript()).subarray(from, from + Number(e.argv[6]))
-    return { value: { exitCode: 0, stdout: base64Of(slice), stderr: '' } }
+    return { value: { exitCode: 0, stdout: '', stderr: '' } }
   })
   // sourcery skip: generators-should-yield
   on('turn.step', async function* (_$: unknown, e: { turnId: string; index: number }) {
@@ -959,17 +958,19 @@ test('a check reads only the bytes the transcript gained since the last check', 
   await $.prompt.submit({ text: 'and next' } as never)
   await step($, 6, { turnId: 't2' })
   await clock.settle()
-  expect(reads.filter(each => each.as === 'bytes').length).toBe(1)
-  expect(runs.length).toBe(1)
-  expect(runs[0]![5]).toBe(String(gainedFrom + 1))
+  const bytesReads = reads.filter(each => each.as === 'bytes')
+  expect(bytesReads.length).toBe(2)
+  expect(bytesReads[1]!.offset).toBe(gainedFrom)
+  expect(runs.length).toBe(0)
 })
 
-test('a transcript over 4 MiB is still numbered, its bytes read through a process', async ($, on) => {
-  const { clock, runs } = setup(on, { oversize: true })
+test('a transcript over 4 MiB is still numbered, its bytes read in ranges with no process', async ($, on) => {
+  const { clock, reads, runs } = setup(on, { oversize: true })
   await finding($, clock)
   const panel = await pane($)
   expect(JSON.stringify(await panel.drawn())).toContain('#1')
-  expect(runs.length).toBeGreaterThan(0)
+  expect(reads.some(each => each.as === 'bytes' && each.length !== undefined)).toBe(true)
+  expect(runs.length).toBe(0)
   await panel.unmount()
 })
 

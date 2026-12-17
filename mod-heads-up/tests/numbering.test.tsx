@@ -67,8 +67,16 @@ function setup(on: any, isBig = false, configDir?: string) {
   on('fs.stat', () => ({ value: { kind: 'file', size: isBig ? bytes + 5 * 1024 * 1024 : bytes, mtimeMs: 0, isLink: false } }))
   const bridge = { text: '' }
   on('session.start', () => ({ cwd: '/w' }))
-  on('fs.read', (_$: unknown, e: { as?: string; path: string }) => {
+  const ranged: number[] = []
+  on('fs.read', (_$: unknown, e: { as?: string; path: string; offset?: number; length?: number }) => {
     if (e.path.replace(/\\/g, '/').endsWith('/mod-heads-up/bridge/s1.jsonl')) return { value: bridge.text }
+    if (e.length !== undefined) {
+      ranged.push(e.offset ?? 0)
+      // What lies past the streamed text reads as nothing yet.
+      if (isBig) return { value: { base64: '' } }
+      const from = e.offset ?? 0
+      return { value: { base64: btoa(TRANSCRIPT_TEXT.slice(from, from + e.length)) } }
+    }
     if (isBig) throw new Error('over 4 MiB')
     return { value: e.as === 'bytes' ? { base64: btoa(TRANSCRIPT_TEXT) } : TRANSCRIPT_TEXT }
   })
@@ -76,7 +84,6 @@ function setup(on: any, isBig = false, configDir?: string) {
     yield { stream: 'stdout', text: TRANSCRIPT_TEXT }
     return { value: { code: 0, signal: null } }
   })
-  // What lies past the streamed text reads as nothing yet.
   on('process.run', (_$: unknown, e: { argv: string[] }) => {
     runs.push(e.argv)
     return { value: { exitCode: 0, stdout: '', stderr: '' } }
@@ -89,7 +96,7 @@ function setup(on: any, isBig = false, configDir?: string) {
     const { Text } = $.ui.resolve(e)
     return <Text>{`base ${e.component}`}</Text>
   })
-  return { clock, store, runs, listed, bridge }
+  return { clock, store, runs, ranged, listed, bridge }
 }
 
 async function step($: any, index: number, extra: object = {}) {
@@ -118,7 +125,7 @@ test('a note takes the number its prompt has on the live branch: a prompt before
 })
 
 test('a long session\'s transcript is streamed once, not read 2 MiB at a time, and numbers the same', async ($, on) => {
-  const { clock, store, runs } = setup(on, true)
+  const { clock, store, runs, ranged } = setup(on, true)
   await $.prompt.submit({ text: 'Add tests' } as never)
   await $.prompt.submit({ text: 'Use the other approach' } as never)
   await $.prompt.submit({ text: 'Also check the docs' } as never)
@@ -127,7 +134,8 @@ test('a long session\'s transcript is streamed once, not read 2 MiB at a time, a
   await clock.settle()
   expect(notesOf(store)).toEqual([[3, 'Also check the docs']])
   // One range read past the streamed bytes, which finds nothing new.
-  expect(runs.length).toBe(1)
+  expect(ranged.length).toBe(1)
+  expect(runs.length).toBe(0)
 })
 
 test('the same note when the session start named the transcript', async ($, on) => {

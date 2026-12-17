@@ -15,7 +15,7 @@ import { actionReveals, openSetting, settingChoice, settingsBody, type Action, t
 import { recordSpend } from './spend'
 import { bridgeOn, endBridge, folderOf, startBridge, type BridgeRecord } from './bridge'
 import { hasInflight, inflightLines, isFromTurn, NONE as NO_WORK, readInflight, stopFile, type Inflight } from './inflight'
-import { bytesOf, chunkArgv, scanTail } from './tail'
+import { bytesOf, scanTail } from './tail'
 import text from './text'
 import { lateNext, latestTitle, planNames, remember, titled, type NamePlan } from './titles'
 import { canOpenWindow, isSessionId, joinFile, joinToken, readJoin, windowArgv, type Join } from './window'
@@ -366,7 +366,7 @@ async function transcriptOf($: EngineInterface, session: string) {
   return ''
 }
 
-// The session's name now: its latest custom-title row. $.fs.read stops at 4 MiB and has no range, so a longer transcript is read from its end in byte chunks until a title shows.
+// The session's name now: its latest custom-title row. A whole $.fs.read stops at 4 MiB, so a longer transcript is read from its end in ranged chunks until a title shows.
 const TAIL_CHUNKS = 8
 async function titleOf($: EngineInterface, session: string) {
   try {
@@ -375,10 +375,7 @@ async function titleOf($: EngineInterface, session: string) {
     const whole = await $.fs.read(path).then(String).catch(() => null)
     if (whole !== null) return latestTitle(whole, session)
     const stat = await $.fs.stat(path)
-    const readChunk = async (from: number, length: number) => {
-      const out = await $.process.run(chunkArgv(path, from, length), { timeoutMs: 15_000 })
-      return bytesOf(out.stdout)
-    }
+    const readChunk = async (from: number, length: number) => bytesOf((await $.fs.read(path, { as: 'bytes', offset: from, length })).base64)
     return (await scanTail(stat.size, TAIL_CHUNKS, readChunk, chunk => latestTitle(chunk, session) || undefined)) ?? ''
   } catch {
     return ''

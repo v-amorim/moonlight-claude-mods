@@ -436,11 +436,21 @@ function world(on: any, files: Map<string, string>, reply: (system: string, prom
   const forks: string[] = []
   const flags: { messages: unknown[]; percent?: number; tokens?: number; id: string; cwd: string; draft: string; onClear?: () => Promise<unknown>; clearFails: boolean; renameFails: boolean; started: boolean } = { messages, id: 's1', cwd: 'C:/work/proj', draft: '', clearFails: false, renameFails: false, started: false }
   on('session.usage', () => ({ value: { startedAt: 0, context: { percent: flags.percent, tokens: flags.tokens }, rateLimits: {}, cost: {} } }))
-  on('fs.read', (_$: unknown, e: { path: string }) => {
+  const ranged: number[] = []
+  const encoded = new Map<string, Uint8Array>()
+  on('fs.read', (_$: unknown, e: { path: string; offset?: number; length?: number }) => {
     const path = drivePath(e.path)
     if (path.endsWith('skills/session-handoff/SKILL.md')) return { value: SKILL }
     const found = files.get(path)
     if (found === undefined) throw new Error('ENOENT')
+    if (e.length !== undefined) {
+      const from = e.offset ?? 0
+      ranged.push(from)
+      if (!encoded.has(found)) encoded.set(found, bytesFrom(found))
+      return { value: { base64: base64Of(encoded.get(found)!.subarray(from, from + e.length)) } }
+    }
+    // The host refuses a whole read past 4 MiB.
+    if (found.length > 4 * 1024 * 1024) throw new Error('over 4 MiB')
     return { value: found }
   })
   on('fs.write', (_$: unknown, e: { path: string; text: string }) => {
@@ -502,7 +512,7 @@ function world(on: any, files: Map<string, string>, reply: (system: string, prom
   on('store.delete', (_$: unknown, e: { key: string }) => ({ value: stored.delete(e.key) }))
   on('store.keys', () => ({ value: [...stored.keys()] }))
   mock.env(on, { USERPROFILE: 'C:/home', ...env })
-  return { prompts, filled, submitted, submittedText, clears, forks, files, clock, flags, stored, toasts }
+  return { prompts, filled, submitted, submittedText, clears, forks, files, clock, flags, stored, toasts, ranged }
 }
 
 const UPDATE = (handoff: string, delta: Record<string, unknown> = {}) => ({ isAnswered: true, text: JSON.stringify({ delta, handoff }), usage: USAGE })
@@ -1843,24 +1853,23 @@ function base64Of(bytes: Uint8Array) {
   return parts.join('')
 }
 
-test('a transcript past what $.fs.read takes is read from its end in byte chunks, across a line longer than a chunk, with no findstr', FULL, async ($, on) => {
+test('a transcript past what $.fs.read takes is read from its end in ranged chunks, across a line longer than a chunk, with no process', FULL, async ($, on) => {
   const setup = named('')
-  setup.files.delete(TRANSCRIPT)
-  const long = `${JSON.stringify({ type: 'user', text: 'x'.repeat(1.5 * 1024 * 1024) })}\n`
-  const file = bytesFrom(titleRow('Billing ← old') + long + titleRow('foreign', 's9') + long.slice(0, 700 * 1024) + '\n')
+  // Past one whole fs.read's 4 MiB; the scan crosses a last line longer than a chunk before it meets the titles.
+  const long = `${JSON.stringify({ type: 'user', text: 'x'.repeat(2.2 * 1024 * 1024) })}\n`
+  const text = long.slice(0, 2 * 1024 * 1024) + '\n' + titleRow('Billing ← old') + titleRow('foreign', 's9') + long
+  setup.files.set(TRANSCRIPT, text)
+  const size = bytesFrom(text).length
   const argvs: (readonly string[])[] = []
-  on('fs.stat', () => ({ value: { kind: 'file', size: file.length, mtimeMs: 0, isLink: false } }))
+  on('fs.stat', () => ({ value: { kind: 'file', size, mtimeMs: 0, isLink: false } }))
   on('process.run', (_$, e) => {
     // No Windows Terminal here, so the handoff clears as before and the title read is all this test sees.
-    if (e.argv[0] === 'wt.exe') return { value: { exitCode: 1, stdout: '', stderr: 'no wt', isStdoutTruncated: false, isStderrTruncated: false } }
-    argvs.push(e.argv)
-    const [, from, length] = /Seek\((\d+).*::new\((\d+)\)/.exec(e.argv.join(' ')) ?? []
-    const chunk = file.subarray(Number(from), Number(from) + Number(length))
-    return { value: { exitCode: 0, stdout: base64Of(chunk), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    if (e.argv[0] !== 'wt.exe') argvs.push(e.argv)
+    return { value: { exitCode: 1, stdout: '', stderr: 'no wt', isStdoutTruncated: false, isStderrTruncated: false } }
   })
   const w = await handOffAt($, on, setup)
-  expect(argvs.length).toBeGreaterThan(1)
-  expect(argvs.every(argv => argv[0] === 'powershell')).toBe(true)
+  expect(w.ranged.length).toBeGreaterThan(1)
+  expect(argvs).toEqual([])
   expect(w.clears).toEqual(['clear', 'rename orders #2: XYZ-1 deploy'])
 })
 

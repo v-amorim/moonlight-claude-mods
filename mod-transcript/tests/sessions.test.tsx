@@ -59,11 +59,11 @@ const base64 = (bytes: Uint8Array) => {
 const byteLength = (text: string) => new TextEncoder().encode(text).length
 
 // held: a read of that path waits until the promise settles. state: plugin state that keeps each write, for a test that reads one back.
-type World = { files: Record<string, string>; store: Map<string, unknown>; session: string; readFails?: boolean; storeFails?: boolean; now?: number; spawned?: string[][]; configDir?: string; held?: { path: string; until: Promise<void> }; state?: Map<string, { value: unknown; version: number }> }
+type World = { files: Record<string, string>; store: Map<string, unknown>; session: string; readFails?: boolean; storeFails?: boolean; now?: number; spawned?: string[][]; ranged?: number[]; configDir?: string; held?: { path: string; until: Promise<void> }; state?: Map<string, { value: unknown; version: number }> }
 
 // One process that can switch sessions; files and the store are shared, as two windows share them.
 function world($: any, on: any, init: Partial<World> = {}) {
-  const w: World = { files: { '/t/a.jsonl': A, '/t/b.jsonl': B }, store: new Map(), session: 'a', spawned: [], ...init }
+  const w: World = { files: { '/t/a.jsonl': A, '/t/b.jsonl': B }, store: new Map(), session: 'a', spawned: [], ranged: [], ...init }
   // The host hands the mocks absolute native paths, so `/t/a.jsonl` arrives as `C:\t\a.jsonl` on Windows.
   const plain = (path: string) => path.replace(/\\/g, '/').replace(/^[A-Za-z]:/, '')
   const fileAt = (path: string) => w.files[plain(path)]
@@ -84,20 +84,18 @@ function world($: any, on: any, init: Partial<World> = {}) {
     if (text === undefined) throw new Error('ENOENT')
     return { value: { kind: 'file', size: text.length, mtimeMs: 0, isLink: false } }
   })
-  on('fs.read', reading(async (_$: unknown, e: { path: string }) => {
+  on('fs.read', reading(async (_$: unknown, e: { path: string; offset?: number; length?: number }) => {
     const text = fileAt(e.path) ?? ''
-    // The host rejects a read over 4 MiB.
+    if (e.length !== undefined) {
+      const from = e.offset ?? 0
+      w.ranged!.push(from)
+      return { value: { base64: base64(new TextEncoder().encode(text).subarray(from, from + e.length)) } }
+    }
+    // The host rejects a whole read over 4 MiB.
     if (w.readFails || text.length > 4 * 1024 * 1024) throw new Error('too big')
     if (w.held && plain(e.path) === w.held.path) await w.held.until
     return { value: text }
   }))
-  // tail.ts's POSIX form: sh -c '...' sh <path> <from + 1> <length>, answered as base64.
-  on('process.run', (_$: unknown, e: { argv: string[] }) => {
-    w.spawned!.push([...e.argv])
-    const [path, from, length] = e.argv.slice(-3)
-    const bytes = new TextEncoder().encode(fileAt(path!) ?? '').subarray(Number(from) - 1, Number(from) - 1 + Number(length))
-    return { value: { exitCode: 0, stdout: base64(bytes), stderr: '' } }
-  })
   on('process.spawn', async function* (_$: unknown, e: { argv: string[] }) {
     w.spawned!.push([...e.argv])
     yield { stream: 'stdout', text: fileAt(e.argv[e.argv.length - 1]!) ?? '' }
@@ -549,7 +547,8 @@ test('a long session\'s file is streamed once, and a later read takes only the b
   w.files['/t/a.jsonl'] = filler + '\n' + A + file([asked(109, 'alpha three'), said(110, [{ type: 'text', text: 'A three.' }])])
   await $.turn.complete({ turnId: 't1', answer: '', durationMs: 1, isAborted: false } as never)
   const fed = byteLength(filler + '\n' + A)
-  expect(w.spawned!.slice(1).map(argv => Number(argv[argv.length - 2]) - 1)).toEqual([fed])
+  expect(w.spawned).toEqual([['cat', '/t/a.jsonl']])
+  expect(w.ranged).toEqual([fed])
   expect(await numberOf(await prompt(109, 'alpha three'))).toBe('3')
   expect(await numberOf(await prompt(104, 'alpha two'))).toBe('2')
 })

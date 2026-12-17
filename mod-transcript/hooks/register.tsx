@@ -36,7 +36,7 @@ import { richBlocks, tableBlock, tableMinWidth, unsupported, type Block, type Ta
 import { callTime, commandOf, diffStat, elapsed, isPrompt, rowKey, timeOfDay, toolLabel, turnKinds, turnLine, turnThoughts, TurnLog, type Turn } from './turns'
 import { apiErrorAction, completeLines, hexColors, questionsOf, reportOf, senderTaskOf, statusesOf, withNotice, type Notice, type Question, type Report } from './rows'
 import { bridgeOn, endBridge, startBridge, type BridgeRecord } from './bridge'
-import { bytesOf, CHUNK_BYTES, chunkArgv, utf8Length } from './tail'
+import { bytesOf, CHUNK_BYTES, utf8Length } from './tail'
 
 let transcript = ''
 let log = new TurnLog()
@@ -151,8 +151,8 @@ async function readTranscript($: EngineInterface, from: number, path = transcrip
   if (from > 0) {
     const parts: Uint8Array[] = []
     for (let at = from; at < size; at += CHUNK_BYTES) {
-      const { stdout } = await $.process.run(chunkArgv(path, at, Math.min(CHUNK_BYTES, size - at)))
-      parts.push(bytesOf(stdout))
+      const { base64 } = await $.fs.read(path, { as: 'bytes', offset: at, length: Math.min(CHUNK_BYTES, size - at) })
+      parts.push(bytesOf(base64))
     }
     const bytes = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0))
     parts.reduce((at, part) => (bytes.set(part, at), at + part.length), 0)

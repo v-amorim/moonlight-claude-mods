@@ -1,7 +1,7 @@
 // mod-prompts / hooks/chain.ts, by v-amorim: the sessions of this session's mod-wrap-up chain with their /resume titles, and the window that resumes one.
 import type { EngineInterface } from 'claude-code'
 
-import { bytesOf, chunkArgv, scanTail } from './tail'
+import { bytesOf, scanTail } from './tail'
 
 // at: when the transcript last changed, in ms; 0 when it could not be read.
 export type ChainSession = { id: string; title: string; cwd: string; isCurrent: boolean; at: number }
@@ -58,7 +58,7 @@ async function transcriptFacts($: EngineInterface, projects: string, folders: st
     const whole = await $.fs.read(path).then(String).catch(() => null)
     if (whole !== null) return { ...factsOf(whole, session), at }
     let facts: Facts = { title: '', cwd: '' }
-    const readChunk = async (from: number, length: number) => bytesOf((await $.process.run(chunkArgv(path, from, length), { timeoutMs: 15_000 })).stdout)
+    const readChunk = async (from: number, length: number) => bytesOf((await $.fs.read(path, { as: 'bytes', offset: from, length })).base64)
     await scanTail(stat?.size ?? 0, TAIL_CHUNKS, readChunk, text => {
       facts = factsOf(text, session, facts)
       return facts.title && facts.cwd ? true : undefined

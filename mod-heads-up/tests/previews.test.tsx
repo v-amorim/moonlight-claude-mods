@@ -50,14 +50,13 @@ async function card($: any, on: any) {
   on('command.register', () => ({ value: undefined }))
   on('config.list', () => ({ value: [] }))
   on('fs.stat', (_$: unknown, e: { path: string }) => (e.path.endsWith('s1.jsonl') ? { value: { kind: 'file', size: encoder.encode(TRANSCRIPT).length, mtimeMs: 0, isLink: false } } : { deny: 'no file' }))
-  on('fs.read', (_$: unknown, e: { path: string; as?: string }) => {
+  on('fs.read', (_$: unknown, e: { path: string; as?: string; offset?: number; length?: number }) => {
     if (!e.path.endsWith('s1.jsonl')) return { deny: 'no file' }
-    return e.as === 'bytes' ? { value: { base64: base64Of(encoder.encode(TRANSCRIPT)) } } : { value: TRANSCRIPT }
+    if (e.as !== 'bytes') return { value: TRANSCRIPT }
+    const from = e.offset ?? 0
+    return { value: { base64: base64Of(encoder.encode(TRANSCRIPT).subarray(from, e.length === undefined ? undefined : from + e.length)) } }
   })
-  on('process.run', (_$: unknown, e: { argv: string[] }) => {
-    const from = Number(e.argv[5]) - 1
-    return { value: { exitCode: 0, stdout: base64Of(encoder.encode(TRANSCRIPT).subarray(from, from + Number(e.argv[6]))), stderr: '' } }
-  })
+  on('process.run', () => ({ value: { exitCode: 0, stdout: '', stderr: '' } }))
   // sourcery skip: generators-should-yield
   on('turn.step', async function* (_$: unknown, e: { turnId: string; index: number }) {
     return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use', usage: null }

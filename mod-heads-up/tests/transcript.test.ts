@@ -3,7 +3,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import { PromptNumbers } from '../hooks/prompts'
-import { bytesOf, chunkArgv, feedLines } from '../hooks/transcript'
+import { bytesOf, feedLines } from '../hooks/transcript'
 
 const ID = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 const row = (n: number, parent: number | null, text: string) =>
@@ -34,14 +34,4 @@ test('a multi-byte character cut by a chunk edge is read whole', () => {
   let carry = feedLines(numbers, new Uint8Array(0), line.subarray(0, cut))
   carry = feedLines(numbers, carry, line.subarray(cut))
   expect(numbers.latest()?.text).toBe('café')
-})
-
-test('a read from an offset asks tail and head on a POSIX path, and PowerShell on a Windows one', () => {
-  expect(chunkArgv('/home/u/s1.jsonl', 100, 50).slice(0, 2)).toEqual(['sh', '-c'])
-  expect(chunkArgv('/home/u/s1.jsonl', 100, 50).slice(3)).toEqual(['sh', '/home/u/s1.jsonl', '101', '50'])
-  const windows = chunkArgv('C:/Users/O\'Brien/s1.jsonl', 100, 50)
-  expect(windows[0]).toBe('powershell')
-  expect(windows[4]).toContain("OpenRead('C:/Users/O''Brien/s1.jsonl')")
-  expect(windows[4]).toContain('Seek(100, \'Begin\')')
-  expect(windows[4]).toContain('[byte[]]::new(50)')
 })
