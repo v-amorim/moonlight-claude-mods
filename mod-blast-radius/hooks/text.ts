@@ -42,6 +42,7 @@ export default {
     "cancelWhy": "the user cancelled and said why: \"{said}\"",
     "interrupted": "the turn was interrupted",
     "error": "Blast radius hit an error while holding it",
+    "timeout": "nobody answered before Claude Code's time limit for a held command",
     "none": "no answer was recorded"
   },
   "deny": {

@@ -1,6 +1,7 @@
 // mod-blast-radius / tests/idle.test.tsx, by v-amorim: idle timeout, waiting chip, stored answer
 import { expect, mock, test } from 'claude-code/testing'
 import { countdownOf, countdownParts } from '../hooks/countdown'
+import { refusalOf } from '../hooks/failed'
 import text from '../hooks/text'
 import { THEME } from '../hooks/theme'
 
@@ -21,7 +22,7 @@ const asGiven = (path: string) => path.replace(/\\/g, '/').replace(/^.*?(?=[A-Za
 
 // Everything the engine would answer; `labels` is mod-menu's pill-label mode.
 function world(on: (event: string, handler: (...args: any[]) => unknown) => void, labels?: string, verdict = 'allow', host = false) {
-  const seen = { ran: 0, argv: [] as string[], sent: [] as string[] }
+  const seen = { ran: 0, argv: [] as string[], sent: [] as string[], isOsLost: false }
   const clock = mock.clock(on as never)
   on('prompt.submit', (_$: unknown, e: { text: string }) => {
     seen.sent.push(e.text)
@@ -29,7 +30,10 @@ function world(on: (event: string, handler: (...args: any[]) => unknown) => void
   })
   on('session.cwd', () => ({ value: 'C:/w' }))
   on('session.surfaces', () => ({ value: ['terminal'] }))
-  on('env.get', (_$: unknown, e: { name: string }) => ({ value: e.name === 'OS' ? 'Windows_NT' : e.name === 'USERPROFILE' ? 'C:\\Users\\me' : undefined }))
+  on('env.get', (_$: unknown, e: { name: string }) => {
+    if (e.name === 'OS' && seen.isOsLost) throw new Error('env unavailable')
+    return { value: e.name === 'OS' ? 'Windows_NT' : e.name === 'USERPROFILE' ? 'C:\\Users\\me' : undefined }
+  })
   on('fs.stat', (_$: unknown, e: { path: string }) => {
     const node = FILES[asGiven(e.path)]
     if (!node) throw new Error('ENOENT')
@@ -117,6 +121,27 @@ async function timeOut($: any, clock: { advance: (ms: number) => Promise<void> }
   await clock.advance(minutes * MINUTE)
   return JSON.stringify(await call)
 }
+
+for (const onError of ['Hold', 'Run'] as const) {
+  test(`a guard that fails before its verdict refuses the command, or lets it run only when On check error says so (${onError})`, { options: { recycle: true, onError } }, async ($, on) => {
+    const { seen } = world(on)
+    seen.isOsLost = true
+    const result = JSON.stringify(await $.tool.call({ tool: 'Bash', command: COMMAND } as never))
+    expect(seen.ran).toBe(onError === 'Run' ? 1 : 0)
+    if (onError === 'Hold') expect(result).toContain('did not run it')
+  })
+}
+
+test('a guard that fails refuses a command whose hold had no answer, says why, and leaves one that ran alone', () => {
+  const failed = (called: boolean, kind: 'timeout' | 'throw' = 'timeout') => Object.assign(async () => ({ result: 'ran' }), { called, error: { kind, budget: 1000 } })
+  const refuse = (next: unknown, isFailClosed: boolean, isUndecided: boolean) => refusalOf(next as never, isFailClosed, isUndecided)
+  expect(refuse(failed(false), true, true)).toContain(text.refusal.timeout)
+  expect(refuse(failed(false, 'throw'), true, false)).toContain(text.refusal.error)
+  // Run covers a check that broke, never a hold nobody answered.
+  expect(refuse(failed(false), false, true)).toContain('did not run it')
+  expect(refuse(failed(false), false, false)).toBeNull()
+  expect(refuse(failed(true), true, true)).toBeNull()
+})
 
 const IDLE = { options: { idle: '10 min' } }
 

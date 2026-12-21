@@ -14,6 +14,7 @@ import { measure, tilde, type Io, type Report } from './preview'
 import { afkFloor, CHECKS, compileRules, errorRisk, evaluate, type Risk, type Session, type UserRule } from './risk'
 import { choiceCells, type ChoiceProps } from './choice'
 import { countdownOf, countdownParts } from './countdown'
+import { refusalOf } from './failed'
 import { outsideTargets, planRecycle, sessionRoot } from './recycle'
 import { approvalKey, approveOutside, birthArgv, compileKeep, parseBirths, type Keep, type OutsideFs } from './outside'
 import { native } from './paths'
@@ -1198,6 +1199,7 @@ async function guardShell($: EngineInterface, e: any, next: any) {
   }
   if (!judged.risk) return next(e)
   let outcome: 'run' | { deny: string }
+  undecided.add(command)
   try {
     await loadAfk($)
     const isAway = isAfkOn(await $.clock.now())
@@ -1207,11 +1209,28 @@ async function guardShell($: EngineInterface, e: any, next: any) {
   } catch {
     outcome = { deny: 'Blast radius hit an error while checking this command and did not run it. Do not retry it unless the user asks you to.' }
   }
+  undecided.delete(command)
   // next runs outside the try, so an error from the command itself passes through unchanged.
   if (outcome === 'run') return next(e)
   // A held command that was refused never reaches the permission check, so its denial is noted here.
   await noteCheck($, e, 'denied')
   return outcome
+}
+
+// Risky commands whose verdict has not come: a guard that fails on one of them refuses it whatever On check error says.
+const undecided = new Set<string>()
+
+// Claude Code runs the command when its guard fails, and it fails any guard that waits 20 minutes, so the failure is answered here.
+function guardFailed($: EngineInterface, e: any, next: any) {
+  const command = String(e.command ?? '')
+  const deny = refusalOf(next, isFailClosed, undecided.delete(command))
+  if (deny === null) return next(e)
+  // The hold may never wake to take its card down, and the next command would wait behind it.
+  if (held && keyOf(held.command) === keyOf(command)) held = null
+  $.ui.invalidate('ui.render')
+  // Not awaited: this handler has a second to answer, or the command runs after all.
+  void noteCheck($, e, 'denied')
+  return { deny }
 }
 
 export const register: Register = (on, options) => {
@@ -1261,9 +1280,9 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
-  on('tool.call', { tool: 'Bash' }, guardShell)
-  on('tool.call', { tool: 'PowerShell' }, guardShell)
-  on('tool.call', { tool: 'Monitor' }, guardShell)
+  on('tool.call', { tool: 'Bash' }, guardShell).catch(guardFailed)
+  on('tool.call', { tool: 'PowerShell' }, guardShell).catch(guardFailed)
+  on('tool.call', { tool: 'Monitor' }, guardShell).catch(guardFailed)
 
   // Every tool call passes here once: a check that asked is settled by what became of the call. A main-loop result also carries what tell() saved.
   on('tool.call', async ($, e, next) => {
