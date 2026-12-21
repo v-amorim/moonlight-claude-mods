@@ -20,7 +20,11 @@ const LINE = 'about $0.37 (710K in · 41K out) · 212 calls · last 7 days'
 
 test('the price table knows aliases, ids with suffixes and dated ids, and not a model it lacks', () => {
   expect(priceOf('haiku')).toBe(PRICES['haiku 5.5'])
-  expect(priceOf('sonnet')).toBe(PRICES['sonnet 5.5'])
+  expect(priceOf('sonnet')).toBe(PRICES['sonnet 5.6'])
+  expect(priceOf('opus')).toBe(PRICES['opus 5.6'])
+  expect(priceOf('claude-opus-5-6')).toBe(PRICES['opus 5.6'])
+  expect(priceOf('fable')).toBe(PRICES['fable 5.2'])
+  expect(priceOf('claude-fable-5-2')?.output).toBe(40)
   expect(priceOf('claude-sonnet-5-5[1m]')).toBe(PRICES['sonnet 5.5'])
   expect(priceOf('claude-haiku-4-5-20251001')).toBe(PRICES['haiku 4.5'])
   expect(priceOf('claude-sonnet-5-20260101')).toBe(PRICES['sonnet 5.0'])

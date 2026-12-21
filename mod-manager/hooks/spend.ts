@@ -9,34 +9,37 @@ export type Spend = { calls: number; tokensIn: number; tokensOut: number; dollar
 export const WINDOW_DAYS = 7
 const DAY_MS = 86_400_000
 
-// USD per million tokens, read 2026-10-17 from https://platform.claude.com/docs/en/about-claude/pricing (the claude-api skill is not installed here, so the pricing page is the source).
+// USD per million tokens, read 2026-12-21 from https://platform.claude.com/docs/en/about-claude/pricing (the claude-api skill is not installed here, so the pricing page is the source).
 // cacheWrite is the 5 minute rate. Haiku 5.5 is its small-prompt tier, so a very large prompt costs more than the line says.
-// An alias (haiku, sonnet, opus) is priced as the newest model of its family on that page, which is an assumption.
+// An alias (haiku, sonnet, opus, fable) is priced as the newest model of its family on that page, which is an assumption.
 type Price = { model: string; input: number; cacheWrite: number; cacheRead: number; output: number }
 export const PRICES: Record<string, Price> = {
   'haiku 5.5': { model: 'Claude Haiku 5.5', input: 0.1, cacheWrite: 0.125, cacheRead: 0.01, output: 0.5 },
   'haiku 4.5': { model: 'Claude Haiku 4.5', input: 1, cacheWrite: 1.25, cacheRead: 0.1, output: 5 },
+  'sonnet 5.6': { model: 'Claude Sonnet 5.6', input: 2, cacheWrite: 2.5, cacheRead: 0.1, output: 10 },
   'sonnet 5.5': { model: 'Claude Sonnet 5.5', input: 2, cacheWrite: 2.5, cacheRead: 0.1, output: 10 },
   'sonnet 5.0': { model: 'Claude Sonnet 5', input: 2, cacheWrite: 2.5, cacheRead: 0.2, output: 10 },
   'sonnet 4.6': { model: 'Claude Sonnet 4.6', input: 3, cacheWrite: 3.75, cacheRead: 0.3, output: 15 },
   'sonnet 4.5': { model: 'Claude Sonnet 4.5', input: 3, cacheWrite: 3.75, cacheRead: 0.3, output: 15 },
   'sonnet 4.0': { model: 'Claude Sonnet 4', input: 3, cacheWrite: 3.75, cacheRead: 0.3, output: 15 },
+  'opus 5.6': { model: 'Claude Opus 5.6', input: 4, cacheWrite: 5, cacheRead: 0.2, output: 20 },
   'opus 5.5': { model: 'Claude Opus 5.5', input: 4, cacheWrite: 5, cacheRead: 0.2, output: 20 },
   'opus 5.0': { model: 'Claude Opus 5', input: 5, cacheWrite: 6.25, cacheRead: 0.5, output: 25 },
   'opus 4.8': { model: 'Claude Opus 4.8', input: 5, cacheWrite: 6.25, cacheRead: 0.5, output: 25 },
   'opus 4.7': { model: 'Claude Opus 4.7', input: 5, cacheWrite: 6.25, cacheRead: 0.5, output: 25 },
   'opus 4.6': { model: 'Claude Opus 4.6', input: 5, cacheWrite: 6.25, cacheRead: 0.5, output: 25 },
   'opus 4.5': { model: 'Claude Opus 4.5', input: 5, cacheWrite: 6.25, cacheRead: 0.5, output: 25 },
+  'fable 5.2': { model: 'Claude Fable 5.2', input: 8, cacheWrite: 10, cacheRead: 0.2, output: 40 },
 }
-const NEWEST: Record<string, string> = { haiku: 'haiku 5.5', sonnet: 'sonnet 5.5', opus: 'opus 5.5' }
+const NEWEST: Record<string, string> = { haiku: 'haiku 5.5', sonnet: 'sonnet 5.6', opus: 'opus 5.6', fable: 'fable 5.2' }
 
 // A model as the mod asked for it (an alias or an id such as claude-sonnet-5-5[1m]); undefined when the table does not know it.
 export function priceOf(model: string): Price | undefined {
   const name = model.toLowerCase()
-  const found = /(haiku|sonnet|opus)(?:[-. ](\d+)(?:[-. ](\d{1,2})(?!\d))?)?/.exec(name)
+  const found = /(haiku|sonnet|opus|fable)(?:[-. ](\d+)(?:[-. ](\d{1,2})(?!\d))?)?/.exec(name)
   if (!found) return undefined
   const [, family, major, minor] = found
-  if (major === undefined) return /^(haiku|sonnet|opus)$/.test(name.trim()) ? PRICES[NEWEST[family!]!] : undefined
+  if (major === undefined) return /^(haiku|sonnet|opus|fable)$/.test(name.trim()) ? PRICES[NEWEST[family!]!] : undefined
   return PRICES[`${family} ${major}.${minor ?? '0'}`]
 }
 
