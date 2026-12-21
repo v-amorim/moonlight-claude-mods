@@ -11,6 +11,8 @@ import { shownWidth } from '../hooks/prose'
 import { CAPS, mix, SYNTAX, THEME } from '../hooks/theme'
 import { feed, reading, sessionStarted } from './bridge-feed'
 
+declare const setTimeout: (handler: (value: unknown) => void, ms: number) => unknown
+
 const ID = (n: number) => `${String(n).padStart(8, '0')}-0000-4000-8000-000000000000`
 const row = (n: number, type: string, extra: object) => JSON.stringify({ type, uuid: ID(n), parentUuid: n > 1 ? ID(n - 1) : null, ...extra })
 const said = (n: number, content: unknown[]) => row(n, 'assistant', { message: { role: 'assistant', content } })
@@ -744,6 +746,25 @@ test('two turns opened at once both stay open', async ($, on) => {
   await Promise.all([clickLabel(first, 'toggle-turn-colored'), clickLabel(second, 'toggle-turn-colored')])
   expect((await first.find({ type: 'Client', key: 'toggle-turn-chip' }))?.props.props.isOpen).toBe(true)
   expect((await second.find({ type: 'Client', key: 'toggle-turn-chip' }))?.props.props.isOpen).toBe(true)
+})
+
+test('a click opens its turn while the state is still being written, so a slow write never reads as a missed click', async ($, on) => {
+  let isHeld = false
+  let release = () => {}
+  const held = new Promise<void>(resolve => (release = resolve))
+  on('state.set', async (_$: unknown, e: any, next: any) => {
+    if (isHeld) await held
+    return next(e)
+  })
+  const mount = await open($, on, TWO_TURNS)
+  const first = await mount('UserMessage', ID(1), prompt('first'))
+  isHeld = true
+  const clicking = clickLabel(first, 'toggle-turn-colored')
+  await new Promise(resolve => setTimeout(resolve, 400))
+  const isOpen = (await first.find({ type: 'Client', key: 'toggle-turn-chip' }))?.props.props.isOpen
+  release()
+  await clicking
+  expect(isOpen).toBe(true)
 })
 
 // A reply drawn in the mod's own look, the engine's markdown standing in for what it leaves.

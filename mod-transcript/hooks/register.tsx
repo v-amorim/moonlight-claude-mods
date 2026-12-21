@@ -51,18 +51,47 @@ let logSession = ''
 let previous: { session: string; turns: Turn[]; shown: number } | null = null
 let clearedFrom = ''
 let handoffFrom = ''
+// How the last clear's chat was read, for `/mod-transcript debug` when the card stays hidden.
+let previousRead = ''
 const PREVIOUS_SHOWN = 5
 // The card reads the ended chat from its file: the live log holds typed turns without their stored text, and a prompt queued across the /clear draws there first.
 async function readPrevious($: EngineInterface, session: string, path: string) {
-  const read = await readTranscript($, 0, path).catch(() => ({ text: null }))
-  const old = new TurnLog()
-  const lines = completeLines(read.text ?? '').lines
-  for (let at = 0; at < lines.length; at += FEED_SLICE) {
-    for (const line of lines.slice(at, at + FEED_SLICE)) old.feed(line)
-    await $.clock.sleep(0)
+  isReadingPrevious = true
+  previousTries += 1
+  let why = 'empty read'
+  try {
+    const read = await readTranscript($, 0, path).catch((error: Error) => ((why = String(error?.message ?? error)), { text: null }))
+    previousRead = `${path}: ${read.text === null ? `read failed, ${why}` : `${read.text.length} chars`}`
+    const old = new TurnLog()
+    const lines = completeLines(read.text ?? '').lines
+    for (let at = 0; at < lines.length; at += FEED_SLICE) {
+      for (const line of lines.slice(at, at + FEED_SLICE)) old.feed(line)
+      await $.clock.sleep(0)
+    }
+    // A later /clear while this read ran left another chat.
+    if (session !== clearedFrom) return
+    previous = old.turns.length ? { session, turns: old.turns, shown: PREVIOUS_SHOWN } : null
+    previousRead += `, ${old.turns.length} turns, try ${previousTries}`
+  } catch (error) {
+    previousRead += `, stopped: ${String((error as Error)?.message ?? error)}`
+  } finally {
+    isReadingPrevious = false
   }
-  previous = old.turns.length ? { session, turns: old.turns, shown: PREVIOUS_SHOWN } : null
   $.ui.invalidate('ui.render')
+}
+
+// The first read starts as the old session ends, when a call can fail, so the first prompt's draw asks again, up to this many reads in all.
+const PREVIOUS_TRIES = 3
+let previousTries = 0
+let isReadingPrevious = false
+function retryPrevious($: EngineInterface) {
+  const session = clearedFrom
+  if (previous || !session || session !== handoffFrom || isReadingPrevious || previousTries >= PREVIOUS_TRIES) return
+  isReadingPrevious = true
+  $.clock.after(0, async () => {
+    const kept = pathOf(await $.store.get(`transcript:${session}`).catch(() => ''))
+    await readPrevious($, session, kept || (await findTranscript($, session).catch(() => '')))
+  })
 }
 // Until the transcript is read, turns come from the in-memory messages: a row that folds later off screen keeps its height and eats the scroll.
 let guessing: Promise<void> | null = null
@@ -117,6 +146,14 @@ let note = ''
 let hovered: TipMessage | null = null
 const toasts = new ToastList('transcript')
 const hoveredTip = (): Tip | null => (hovered?.id && hovered.label ? { glyph: hovered.glyph ?? '', label: hovered.label, text: hovered.text ?? '' } : null)
+
+// The band and the panel read this key, so a new tip redraws only them; an invalidate redraws every row of the chat, and a click waits behind that.
+const TIP_KEY = { plugin: 'mod-transcript', key: 'tip' } as const
+async function showTip($: EngineInterface, tip: TipMessage | null) {
+  const isSame = tipText(tip) === tipText(hovered)
+  hovered = tip
+  if (!isSame) await $.state.set(TIP_KEY, tipText(tip))
+}
 
 const isPaneOpen = async ($: EngineInterface) => (await $.ui.panes()).some(pane => pane.id === PANE && pane.isPlaced)
 
@@ -324,9 +361,9 @@ async function configDir($: EngineInterface) {
 }
 
 // When no SessionStart named the transcript, it is `<session id>.jsonl` in one of the config folder's projects folders.
-async function findTranscript($: EngineInterface) {
+async function findTranscript($: EngineInterface, session = '') {
   const projects = `${await configDir($)}/projects`
-  const file = `${await $.session.id()}.jsonl`
+  const file = `${session || (await $.session.id())}.jsonl`
   for (const entry of await $.fs.list(projects).catch(() => [])) {
     const path = `${projects}/${entry.name}/${file}`
     if (entry.kind === 'dir' && (await $.fs.exists(path).catch(() => false))) return path
@@ -357,7 +394,10 @@ const listOf = (value: unknown): string[] => (Array.isArray(value) ? value : [])
 const flips: Record<Kind, string[]> = { turns: [], tools: [] }
 
 function setFlips($: EngineInterface, kind: Kind, value: unknown) {
-  flips[kind] = listOf(value)
+  const next = listOf(value)
+  // One click reaches here again from its own state write; a second redraw of every row would only delay the first.
+  if (next.length === flips[kind].length && next.every((id, n) => id === flips[kind][n])) return
+  flips[kind] = next
   $.ui.invalidate('ui.render')
 }
 
@@ -381,8 +421,11 @@ async function changeList($: EngineInterface, kind: Kind, change: (list: string[
   }
 }
 
+// The rows redraw from the copy first: the state's write passes every mod's hooks, and a click that waits for it reads as missed and gets a second one.
 async function flip($: EngineInterface, kind: Kind, id: string) {
-  await changeList($, kind, list => (list.includes(id) ? list.filter(open => open !== id) : [...list, id]))
+  const change = (list: string[]) => (list.includes(id) ? list.filter(open => open !== id) : [...list, id])
+  setFlips($, kind, change(flips[kind]))
+  await changeList($, kind, change)
 }
 
 // `11:32 · 6m 12s` with its two caps and a space: the widest start-and-duration a tool line shows.
@@ -1210,7 +1253,8 @@ async function answer($: EngineInterface, args: string) {
   if (args.trim() === 'debug') {
     const temp = ((await $.env.get('TEMP')) ?? (await $.env.get('TMPDIR')) ?? '/tmp').replace(/\\/g, '/')
     const rows = [...seen].map(([row, isPlaced]) => `${isPlaced ? 'placed  ' : 'unplaced'} ${row}`)
-    await $.fs.write(`${temp}/mod-transcript-ids.txt`, `${log.turns.length} turns\n${lastRead}\n${rows.join('\n')}\n`)
+    const card = `previous chat: cleared ${clearedFrom || '-'}, handoff ${handoffFrom || '-'}, ${previousRead || 'not read since the mod loaded'}`
+    await $.fs.write(`${temp}/mod-transcript-ids.txt`, `${log.turns.length} turns\n${lastRead}\n${card}\n${rows.join('\n')}\n`)
     return `${rows.length} drawn rows written to ${temp}/mod-transcript-ids.txt`
   }
   const done = log.turns.filter(isDone)
@@ -1478,15 +1522,14 @@ export const register: Register = (on, options) => {
       const dismissed = clicked?.type === 'menu-entry' ? toasts.idOf(clicked.id) : undefined
       if (dismissed !== undefined) {
         toasts.drop(dismissed)
-        hovered = null
+        await showTip($, null)
         $.ui.invalidate('ui.render')
         return
       }
       if (isTipMessage(e.data)) {
         const { mark } = e.data as CopyTipMessage
         if (mark) await markCopy($, mark.id, mark.what)
-        hovered = e.data
-        $.ui.invalidate('ui.render')
+        await showTip($, e.data)
         return
       }
       // The pill names the choice to mark; the reply row reads it from the state and redraws.
@@ -1495,11 +1538,11 @@ export const register: Register = (on, options) => {
         await markCopy($, hover.id, hover.what)
         return
       }
+      const message = e.data as BarMessage
+      const flipped = message?.type === 'fold' ? flip($, message.kind, message.id) : undefined
       // A click can move or remove the control under the pointer, and a leave may never come.
-      if (hovered) {
-        hovered = null
-        $.ui.invalidate('ui.render')
-      }
+      if (hovered) await showTip($, null)
+      await flipped
       openSetting($, e.data)
       const change = settingChoice(e.data)
       if (change) await saveSetting($, change.key, change.value)
@@ -1509,8 +1552,6 @@ export const register: Register = (on, options) => {
         isThemesOpen = !isThemesOpen
         $.ui.invalidate('ui.render')
       }
-      const message = e.data as BarMessage
-      if (message?.type === 'fold') await flip($, message.kind, message.id)
       if (clicked?.type === 'menu-entry' && clicked.id.startsWith(MORE)) await flip($, 'tools', clicked.id.slice(MORE.length))
       const chart = clicked?.type === 'menu-entry' && clicked.id.startsWith(DIAGRAM) ? clicked.id.slice(DIAGRAM.length) : ''
       if (chart && codes.has(chart)) await openDiagram($, chart, codes.get(chart)!)
@@ -1582,6 +1623,7 @@ export const register: Register = (on, options) => {
   on('ui.render', { component: 'Pane' }, async ($, e, next) => {
     await loadLook($)
     if (e.requestId !== PANE) return next(e)
+    await $.state.get(TIP_KEY)
 
     // @ts-expect-error The host's types omit Client from a Pane's elements, yet a Pane draws it.
     const { Box, Button, Client, Text } = $.ui.resolve(e)
@@ -1613,7 +1655,8 @@ export const register: Register = (on, options) => {
 
   // The chat rows' controls have no tip row of their own, so their tip shows in the band's, on the shared pill row another mod drew; this mod's toasts draw here as cards.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    // Read once: a leave posted while next(e) runs clears `hovered`.
+    // Reading the key is what redraws the band when the tip changes. `hovered` is read once: a leave posted while next(e) runs clears it.
+    await $.state.get(TIP_KEY)
     const tip = tipText(hovered)
     if (e.surface === 'terminal') viewing.agent = e.props.view.agentId
     if (e.surface !== 'terminal' || e.props.hasSurvey || (!tip && toasts.items.length === 0)) return next(e)
@@ -1633,8 +1676,11 @@ export const register: Register = (on, options) => {
     sessionCheckedAt = 0
     clearedFrom = e.reason === 'clear' ? e.sessionId : ''
     previous = null
+    previousRead = ''
+    previousTries = 0
     if (clearedFrom) {
       const path = (e.sessionId === logSession && transcript) || pathOf(await $.store.get(`transcript:${e.sessionId}`).catch(() => ''))
+      previousRead = path ? 'reading' : `no transcript path for ${e.sessionId}`
       if (path) void readPrevious($, e.sessionId, path)
     }
     paths.clear()
@@ -1699,7 +1745,9 @@ export const register: Register = (on, options) => {
     // A subagent's report opens a turn of its own, as in the transcript, unless it lands while Claude works: the transcript keeps that one in the running turn.
     const isReport = e.props.origin.kind === 'peer'
     // A plugin's prompt is stored as a plain user row, so the transcript opens a turn for it like a typed one.
-    const isSent = e.props.origin.kind === 'composer' || e.props.origin.kind === 'plugin'
+    const isTyped = e.props.origin.kind === 'composer' || e.props.origin.kind === 'bridge'
+    // Any other prompt the transcript opened a turn for (a schedule's, a channel's) needs its head too: the turn's rows fold with it, and only the head opens them.
+    const isSent = isTyped || e.props.origin.kind === 'plugin' || (isLoaded && Boolean(log.turnAt(e.requestId)))
     if (isLoaded && (isReport ? !working : isSent && isPrompt(e.props.text))) log.claim(e.requestId, 'prompt', Date.now(), isReport, String(e.props.text ?? ''))
     if (isFullView) return next(e)
     if (isLoaded && e.props.origin.kind === 'task-notification') log.claim(e.requestId, 'row')
@@ -1735,7 +1783,7 @@ export const register: Register = (on, options) => {
               <Box key="toggle-prompt-time-col" flexShrink={0} width={look.nerd ? 8 : 6} backgroundColor={THEME.surface2} />
             ) : null}
             {/* Claude Code puts a margin row above a typed prompt only; a plugin's prompt has its label line above instead, so lifting it would hide its first row. */}
-            <Box key="toggle-prompt-lift" flexDirection="column" flexShrink={1} marginTop={e.props.origin.kind === 'plugin' ? 0 : -1}>{prompt}</Box>
+            <Box key="toggle-prompt-lift" flexDirection="column" flexShrink={1} marginTop={isTyped ? -1 : 0}>{prompt}</Box>
           </Box>
           <Box key="toggle-prompt-wedge" position="absolute" top={0} right={0}>
             <Text color={THEME.secondary}>{wedge.right}</Text>
@@ -1745,8 +1793,9 @@ export const register: Register = (on, options) => {
     )
     if (!turn) return row
     // An open old turn's calls draw file cards, which need the theme and the session's folders.
-    // A command turn never draws a prompt row of its own, so the card goes above the first turn that does.
-    const isFirst = turn === log.turns.find(each => !each.command)
+    // A command turn draws no prompt row and a subagent's report draws its own kind, so the card goes above the first turn after them.
+    const isFirst = turn === log.turns.find(each => !each.command && !each.isReport)
+    if (isFirst) retryPrevious($)
     if (isFirst && previous) {
       ensureTheme($)
       await loadRoots($)

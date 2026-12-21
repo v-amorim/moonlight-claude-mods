@@ -58,8 +58,8 @@ const base64 = (bytes: Uint8Array) => {
 }
 const byteLength = (text: string) => new TextEncoder().encode(text).length
 
-// held: a read of that path waits until the promise settles. state: plugin state that keeps each write, for a test that reads one back.
-type World = { files: Record<string, string>; store: Map<string, unknown>; session: string; readFails?: boolean; storeFails?: boolean; now?: number; spawned?: string[][]; ranged?: number[]; configDir?: string; held?: { path: string; until: Promise<void> }; state?: Map<string, { value: unknown; version: number }> }
+// held: a read of that path waits until the promise settles. endTakes: how long, in real milliseconds, the rest of the session.end chain takes. state: plugin state that keeps each write, for a test that reads one back.
+type World = { files: Record<string, string>; store: Map<string, unknown>; session: string; readFails?: boolean; storeFails?: boolean; now?: number; spawned?: string[][]; ranged?: number[]; configDir?: string; held?: { path: string; until: Promise<void> }; endTakes?: number; state?: Map<string, { value: unknown; version: number }> }
 
 // One process that can switch sessions; files and the store are shared, as two windows share them.
 function world($: any, on: any, init: Partial<World> = {}) {
@@ -109,7 +109,11 @@ function world($: any, on: any, init: Partial<World> = {}) {
   on('command.register', () => ({ value: undefined }))
   on('ui.panes', () => ({ value: [] }))
   on('turn.complete', () => ({ text: '' }))
-  on('session.end', (_$: unknown, e: { sessionId: string }) => ({ sessionId: e.sessionId }))
+  on('session.end', async (_$: unknown, e: { sessionId: string }) => {
+    const { endTakes } = w
+    if (endTakes) await new Promise(resolve => setTimeout(resolve, endTakes))
+    return { sessionId: e.sessionId }
+  })
   const state = w.state
   if (state) {
     on('state.get', (_$: unknown, e: any) => ({ value: state.get(`${e.plugin}.${e.key}`) ?? { value: undefined, version: 0 } }))
@@ -267,6 +271,53 @@ test('the flag may land after the new session started; the card still draws', WR
   await start('a', '/t/a.jsonl', 'startup')
   await start('c', '/t/c.jsonl', 'clear')
   await handoff($,'a')
+  expect(await drawnText(await prompt(301, 'gamma one'))).toContain('previous chat · 2 exchanges')
+})
+
+test('a finished turn keeps its fold line whoever sent its prompt, so its folded rows can always be opened', async ($, on) => {
+  const { start, mount } = world($, on)
+  await start('a', '/t/a.jsonl', 'startup')
+  // The next prompt ends the turn above it.
+  await mount('UserMessage', ID(109), { text: 'alpha three', origin: { kind: 'composer' }, isExpanded: false })
+  for (const kind of ['composer', 'bridge', 'plugin', 'scheduled-trigger', 'channel', 'unclassified']) {
+    const head = await mount('UserMessage', ID(104), { text: 'alpha two', origin: { kind }, isExpanded: false })
+    expect(JSON.stringify(await head.drawn({ in: 'toggle-turn-colored' }))).toMatch(/1 tool · Edit/)
+  }
+})
+
+test('a read of the left chat that outlasts session.end\'s time limit still ends in the card', WRAP_UP, async ($, on) => {
+  const { w, clock, start, prompt } = world($, on)
+  await start('a', '/t/a.jsonl', 'startup')
+  await handoff($, 'a')
+  let release = () => {}
+  w.held = { path: '/t/a.jsonl', until: new Promise<void>(resolve => (release = resolve)) }
+  w.endTakes = 1800
+  await start('c', '/t/c.jsonl', 'clear')
+  release()
+  await prompt(301, 'gamma one')
+  await clock.settle()
+  expect(await drawnText(await prompt(301, 'gamma one'))).toContain('previous chat · 2 exchanges')
+})
+
+test('a read of the left chat that failed once is tried again when the first prompt draws', WRAP_UP, async ($, on) => {
+  const { w, clock, start, prompt } = world($, on)
+  await start('a', '/t/a.jsonl', 'startup')
+  await handoff($, 'a')
+  delete w.files['/t/a.jsonl']
+  await start('c', '/t/c.jsonl', 'clear')
+  await clock.settle()
+  w.files['/t/a.jsonl'] = A
+  await prompt(301, 'gamma one')
+  await clock.settle()
+  expect(await drawnText(await prompt(301, 'gamma one'))).toContain('previous chat · 2 exchanges')
+})
+
+test('a subagent report that opens the new session leaves the card to the first prompt', WRAP_UP, async ($, on) => {
+  const { start, mount, prompt } = world($, on)
+  await start('a', '/t/a.jsonl', 'startup')
+  await handoff($, 'a')
+  await start('c', '/t/c.jsonl', 'clear')
+  await mount('UserMessage', ID(300), { text: 'Checked the build.', origin: { kind: 'peer' }, isExpanded: false, from: { name: 'reviewer' } })
   expect(await drawnText(await prompt(301, 'gamma one'))).toContain('previous chat · 2 exchanges')
 })
 
