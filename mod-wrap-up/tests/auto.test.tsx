@@ -1842,16 +1842,7 @@ test('every name of a chain carries one topic, and the topic a title the mod set
 })
 
 const bytesFrom = (value: string) => new TextEncoder().encode(value)
-function base64Of(bytes: Uint8Array) {
-  const table = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
-  const parts: string[] = []
-  for (let at = 0; at < bytes.length; at += 3) {
-    const n = (bytes[at]! << 16) | ((bytes[at + 1] ?? 0) << 8) | (bytes[at + 2] ?? 0)
-    const left = bytes.length - at
-    parts.push(table[(n >> 18) & 63]! + table[(n >> 12) & 63]! + (left > 1 ? table[(n >> 6) & 63]! : '=') + (left > 2 ? table[n & 63]! : '='))
-  }
-  return parts.join('')
-}
+const base64Of = (bytes: Uint8Array) => (bytes as unknown as { toBase64(): string }).toBase64()
 
 test('a transcript past what $.fs.read takes is read from its end in ranged chunks, across a line longer than a chunk, with no process', FULL, async ($, on) => {
   const setup = named('')
@@ -2010,8 +2001,8 @@ test('pending paths: home, anything above it and a drive root are never publishe
 })
 
 test('pending paths: the list is capped', () => {
-  const opened = Array.from({ length: MAX_PENDING + 50 }, (_, at) => `Edit C:/p/f${at}.txt`)
-  expect(pendingCandidates(mergeDelta(emptyLedger(1, 's1'), { ...NONE, opened }, 2), 'C:/home').sure).toHaveLength(MAX_PENDING)
+  const tasks = Array.from({ length: MAX_PENDING + 50 }, (_, at) => ({ id: `t${at + 1}`, text: `Edit C:/p/f${at}.txt`, status: 'open' as const, at: 1 }))
+  expect(pendingCandidates({ ...emptyLedger(1, 's1'), tasks }, 'C:/home').sure).toHaveLength(MAX_PENDING)
 })
 
 test('a session start publishes the pending paths of the chain\'s ledger as state, and folder-like names count only when they exist', async ($, on) => {
