@@ -159,9 +159,9 @@ test('a background Bash and a Monitor start tasks on the card of the loop that r
   expect(first.indexOf('sleep 99')).toBeGreaterThan(first.indexOf('leaf-1.1.1'))
   expect(first).toContain('0s')
 
-  await clock.advance(250000)
+  await clock.advance(65000)
   await pane.redraw()
-  expect(await draw()).toContain('4m 10s')
+  expect(await draw()).toContain('1m 05s')
   await pane.unmount()
 })
 
