@@ -429,12 +429,13 @@ test('a spawn, a step and a task call update the figures the pane reads', async 
   expect(saved.tasks).toEqual([{ id: '1', subject: 'step A', status: 'pending' }])
 })
 
-test('each session keeps its figures under its own key, and a session no one touched for 30 days is deleted at start', async ($, on) => {
+test('each session keeps its figures under its own key, and a session no one touched for 7 days is deleted at start, at most once a day', async ($, on) => {
   const day = 24 * 60 * 60 * 1000
   const now = 14 * 60 * 1000 + 40 * day
   const { store } = stubEngine(on, [], [], { now })
-  store.set('snap:old', { ...emptySnap('old'), savedAt: now - 31 * day })
-  store.set('snap:recent', { ...emptySnap('recent'), savedAt: now - 29 * day })
+  const old = { ...emptySnap('old'), savedAt: now - 8 * day }
+  store.set('snap:old', old)
+  store.set('snap:recent', { ...emptySnap('recent'), savedAt: now - 6 * day })
   store.set('other', 'kept')
   store.set('snap', emptySnap('legacy'))
   await $.session.start({ cwd: '/w' } as never)
@@ -443,6 +444,13 @@ test('each session keeps its figures under its own key, and a session no one tou
   expect(store.has('snap:recent')).toBe(true)
   expect((store.get('snap:sid-1') as Snap & { savedAt: number }).savedAt).toBe(now)
   expect(store.get('other')).toBe('kept')
+
+  store.set('snap:old', old)
+  await $.session.start({ cwd: '/w' } as never)
+  expect(store.has('snap:old')).toBe(true)
+  store.set('pruned-at', now - day)
+  await $.session.start({ cwd: '/w' } as never)
+  expect(store.has('snap:old')).toBe(false)
 })
 
 test('a shell command touches the gates only when it names gates as a word, not investigate or navigate', async ($, on) => {

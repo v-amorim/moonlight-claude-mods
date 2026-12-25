@@ -589,6 +589,20 @@ test('a /clear keeps the shells it left running, on the new session, and a /resu
   expect(store.get('carry-bg') ?? null).toBeNull()
 })
 
+test('turning this mod off keeps its running shells and the last Stop it handled, so turning it on again shows them', async ($, on) => {
+  const { store, bridge, feed } = stubEngine(on)
+  bridge.on = true
+  await $.session.start({ cwd: '/w' } as never)
+  await feed('Stop', { background_tasks: [] })
+  await $.tool.call(shellCall('sleep 1'))
+  await $.session.end({ reason: 'unload', sessionId: 'sid-1', resume: {} } as never)
+  expect((store.get('snap:sid-1') as Snap).main.bg ?? []).toHaveLength(1)
+  expect(store.has('bridge-last:sid-1:Stop')).toBe(true)
+
+  await $.session.start({ cwd: '/w' } as never)
+  expect((store.get('snap:sid-1') as Snap).main.bg!.map(task => task.endedAt)).toEqual([undefined])
+})
+
 test('a task stopped from /tasks ends when its notification row is drawn with the status killed', async ($, on) => {
   const { store, clock } = stubEngine(on)
   on('ui.render', ($$, e) => {

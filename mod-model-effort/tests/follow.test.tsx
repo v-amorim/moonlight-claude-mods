@@ -111,6 +111,26 @@ test('a PostModelSwitch this module never saw is handled once when the file alre
   await ui.unmount()
 })
 
+test('a handled record kept over 30 days is deleted at session start, at most once a day', async ($, on) => {
+  const { store, clock } = await setup($, on, {})
+  const day = 24 * 60 * 60 * 1000
+  await clock.advance(40 * day)
+  const now = clock.now()
+  const old = { raw: '{}', at: now - 31 * day }
+  store.set('bridge-last:old:PostModelSwitch', old)
+  store.set('bridge-last:recent:PostModelSwitch', { raw: '{}', at: now - 29 * day })
+  await $.session.start({ cwd: '/w' } as never)
+  expect(store.has('bridge-last:old:PostModelSwitch')).toBe(false)
+  expect(store.has('bridge-last:recent:PostModelSwitch')).toBe(true)
+
+  store.set('bridge-last:old:PostModelSwitch', old)
+  await $.session.start({ cwd: '/w' } as never)
+  expect(store.has('bridge-last:old:PostModelSwitch')).toBe(true)
+  store.set('pruned-at', now - day)
+  await $.session.start({ cwd: '/w' } as never)
+  expect(store.has('bridge-last:old:PostModelSwitch')).toBe(false)
+})
+
 test('a record without a model, or one the settings cannot answer, leaves the pill whole', { options: { icons: 'safe' } }, async ($, on) => {
   const { clock, bridge } = await setup($, on, { 'claude-opus-5-5': 'medium' })
   await $.session.start({ cwd: '/w' } as never)

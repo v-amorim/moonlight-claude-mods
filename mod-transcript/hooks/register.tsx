@@ -244,11 +244,15 @@ const pathOf = (kept: unknown) => {
 }
 
 const TRANSCRIPT_KEEP_MS = 30 * 24 * 60 * 60 * 1000
+// Each read parses the whole store, so the cleanup runs at most once a day.
+const PRUNE_EVERY_MS = 24 * 60 * 60 * 1000
 
 // Entries untouched for 30 days go; a bare string from an older version starts its clock now.
 async function pruneTranscripts($: EngineInterface) {
   try {
     const now = await $.clock.now()
+    if (now - Number((await $.store.get('pruned-at')) ?? 0) < PRUNE_EVERY_MS) return
+    await $.store.set('pruned-at', now)
     for (const key of await $.store.keys()) {
       if (!key.startsWith('transcript:')) continue
       const kept = await $.store.get(key)

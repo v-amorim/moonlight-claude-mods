@@ -642,7 +642,7 @@ test('a store that fails on the transcript path still lets the session load its 
   expect(await numberOf(await prompt(104, 'alpha two'))).toBe('2')
 })
 
-test('transcript paths untouched for 30 days are deleted at session start, a bare path from an older version gets an age', async ($, on) => {
+test('transcript paths untouched for 30 days are deleted at session start at most once a day, a bare path from an older version gets an age', async ($, on) => {
   const now = Date.UTC(2026, 9, 5, 16, 52)
   const day = 24 * 60 * 60 * 1000
   const store = new Map<string, unknown>([
@@ -657,4 +657,11 @@ test('transcript paths untouched for 30 days are deleted at session start, a bar
   expect(store.get('transcript:fresh')).toEqual({ path: '/t/new.jsonl', at: now - 29 * day })
   expect(store.get('transcript:bare')).toEqual({ path: '/t/bare.jsonl', at: expect.any(Number) })
   expect(store.get('other')).toBe('kept')
+
+  store.set('transcript:stale', { path: '/t/old.jsonl', at: now - 31 * day })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true } as never)
+  expect(store.has('transcript:stale')).toBe(true)
+  store.set('pruned-at', now - day)
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true } as never)
+  expect(store.has('transcript:stale')).toBe(false)
 })

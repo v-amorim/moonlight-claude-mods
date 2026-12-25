@@ -208,6 +208,8 @@ async function followSavedLevel($: EngineInterface) {
 // A reload makes the bridge replay the last record of each event once. The first record of an event after this module started is skipped when it is the one already handled, so a replayed old switch never moves the pill back.
 const replayChecked = new Set<string>()
 const REPLAY_KEPT_MS = 30 * 24 * 60 * 60 * 1000
+// Each read parses the whole store, so the cleanup runs at most once a day.
+const PRUNE_EVERY_MS = 24 * 60 * 60 * 1000
 const replayKey = (session: string, event: string) => `bridge-last:${session}:${event}`
 
 async function isReplay($: EngineInterface, record: BridgeRecord) {
@@ -224,6 +226,8 @@ async function isReplay($: EngineInterface, record: BridgeRecord) {
 async function pruneReplays($: EngineInterface) {
   try {
     const now = await $.clock.now()
+    if (now - Number((await $.store.get('pruned-at')) ?? 0) < PRUNE_EVERY_MS) return
+    await $.store.set('pruned-at', now)
     for (const key of await $.store.keys()) {
       if (key.startsWith('bridge-last:') && Number(((await $.store.get(key)) as { at?: unknown } | null)?.at) < now - REPLAY_KEPT_MS) await $.store.delete(key)
     }

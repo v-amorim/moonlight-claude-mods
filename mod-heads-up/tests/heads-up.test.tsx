@@ -390,7 +390,7 @@ test('a topic marked known in one project is not known in another', async ($, on
   expect(forks[1]).not.toContain('Topic from the first project')
 })
 
-test('transcript paths untouched for 30 days are deleted at session start, newer and older-format ones stay', async ($, on) => {
+test('transcript paths untouched for 30 days are deleted at session start at most once a day, newer and older-format ones stay', async ($, on) => {
   const { store } = setup(on)
   const now = Date.UTC(2026, 9, 5, 16, 52)
   const day = 24 * 60 * 60 * 1000
@@ -400,6 +400,13 @@ test('transcript paths untouched for 30 days are deleted at session start, newer
   expect(store.has('transcript:stale')).toBe(false)
   expect(store.get('transcript:fresh')).toEqual({ path: '/t/new.jsonl', at: now - 29 * day })
   expect(store.get('transcript:s1')).toEqual({ path: '/t/s1.jsonl', at: expect.any(Number) })
+
+  store.set('transcript:stale', { path: '/t/old.jsonl', at: now - 31 * day })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true } as never)
+  expect(store.has('transcript:stale')).toBe(true)
+  store.set('pruned-at', now - day)
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true } as never)
+  expect(store.has('transcript:stale')).toBe(false)
 })
 
 test('a fork that never answers is cut after two minutes and the next turn checks again', async ($, on) => {

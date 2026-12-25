@@ -160,12 +160,16 @@ async function saveSnap($: EngineInterface) {
   }
 }
 
-const SNAP_KEEP_MS = 30 * 24 * 60 * 60 * 1000
+const SNAP_KEEP_MS = 7 * 24 * 60 * 60 * 1000
+// Each read parses the whole store, so the cleanup runs at most once a day.
+const PRUNE_EVERY_MS = 24 * 60 * 60 * 1000
 
-// A session's figures untouched for 30 days go, and so does the one shared key an older version kept.
+// A session's figures untouched for 7 days go, and so does the one shared key an older version kept.
 async function pruneSnaps($: EngineInterface) {
   try {
     const now = await $.clock.now()
+    if (now - Number((await $.store.get('pruned-at')) ?? 0) < PRUNE_EVERY_MS) return
+    await $.store.set('pruned-at', now)
     for (const key of await $.store.keys()) {
       if (key === 'snap') await $.store.delete(key)
       if (key.startsWith('bridge-last:') && Number(((await $.store.get(key)) as { at?: unknown } | null)?.at) < now - REPLAY_KEPT_MS) await $.store.delete(key)
@@ -589,6 +593,8 @@ export const register: Register = (on, options) => {
     // What the ended session's file still holds is delivered before the session id changes under it.
     await endBridge($, e.sessionId)
     sessionCheckedAt = 0
+    // Only this mod was turned off: the session and its shells go on.
+    if (e.reason === 'unload') return next(e)
     try {
       for (const event of BRIDGE_EVENTS) await $.store.delete(replayKey(e.sessionId, event)).catch(() => undefined)
       // A /clear leaves the shells running in the same process; any other end takes them with it.
