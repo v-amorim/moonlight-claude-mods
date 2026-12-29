@@ -2,7 +2,7 @@
 import { expect, mock, test as kitTest, type TestRest } from 'claude-code/testing'
 
 import { compactNote } from '../hooks/handoff'
-import { latestTitle, lateNext, planNames, remember } from '../hooks/titles'
+import { freeTopic, latestTitle, lateNext, planNames, remember } from '../hooks/titles'
 import { bytesOf, scanTail, textOf } from '../hooks/tail'
 import { readJoin } from '../hooks/window'
 import { hasInflight, inflightLines, isFromTurn, MAX_AGE_S, NONE as NO_WORK, readInflight, stopFile } from '../hooks/inflight'
@@ -888,7 +888,7 @@ const NAMED = (names: object = NAMES) => () => ({ isAnswered: true, text: JSON.s
 const namedFiles = () => autoFiles({ ...seeded(), names: NAMES })
 
 test('the update carries both names and the topic, a name past 16 characters is cut at its last separator, and a ledger file from before names reads as none', () => {
-  expect(autoPrompt(SKILL, 300, seeded(), 'turns')).toContain('"topic" is the project or subject every session of this work shares')
+  expect(autoPrompt(SKILL, 300, seeded(), 'turns')).toContain('"topic" is the one piece of work every session of this chain shares')
   expect(parseUpdate(NAMED()().text)!.names).toEqual(NAMES)
   const long = JSON.stringify({ handoff: 'H', names: { this: 'a name that runs past sixteen', next: 'mods-history-rewrite', topic: 'a:b' } })
   expect(parseUpdate(long)!.names).toEqual({ this: 'a name that runs', next: 'mods-history', topic: 'a b' })
@@ -957,6 +957,7 @@ test('with Windows Terminal the handoff at the mark opens the next session in a 
   expect(readJoin(raw)!.text).toContain('The previous session handed off to this new one')
   expect(w.submittedText).toHaveLength(0)
   expect(await band.find({ type: 'Text', text: /Handed off to orders #2: XYZ-1 deploy in a new tab/ })).toBeDefined()
+  expect(logLines(w).at(-1)).toContain('\tcountdown\tnew-window\ttokens=132000 left=0')
   // Past the mark again, it neither updates the ledger nor counts down.
   const asked = w.prompts.length
   await $.turn.complete(MAIN_TURN)
@@ -1217,6 +1218,26 @@ test('an update with a new topic never replaces the first one the chain was give
   const { w, band } = await atTheMark($, on, namedFiles(), NAMED({ this: 'a', next: 'b', topic: 'other' }))
   expect(saved(w).names).toEqual({ this: 'a', next: 'b', topic: 'orders' })
   await band.unmount()
+})
+
+test('a new chain that repeats another chain\'s topic gets a number on it, in its ledger and both names', FULL, async ($, on) => {
+  const files = autoFiles()
+  files.set(`${ROOT}/chains/s7.json`, JSON.stringify({ ...seeded(), sessions: ['s7'], names: { ...NAMES, topic: 'Orders' } }))
+  const { w, band } = await atTheMark($, on, files, NAMED())
+  expect(saved(w).names.topic).toBe('orders 2')
+  await w.clock.advance(5000)
+  await w.clock.advance(1)
+  expect(w.clears).toEqual(['rename orders 2 #1: XYZ-1 cache', 'clear', 'rename orders 2 #2: XYZ-1 deploy'])
+  await band.unmount()
+})
+
+test('a free topic stays as it is, a taken one takes the next free number within the name cap, and the prompt lists the taken ones', () => {
+  expect(freeTopic('orders', ['billing'])).toBe('orders')
+  expect(freeTopic('', ['orders'])).toBe('')
+  expect(freeTopic('orders', ['Orders', 'orders 2'])).toBe('orders 3')
+  expect(freeTopic('checkout-rewrite', ['checkout-rewrite'])).toBe('checkout-rewri 2')
+  expect(autoPrompt(SKILL, 300, seeded(), 'turns', ['orders', 'billing'])).toContain('"topic" is none of them: orders, billing.')
+  expect(autoPrompt(SKILL, 300, seeded(), 'turns')).not.toContain('none of them')
 })
 
 test('a ledger with no names renames nothing at the mark', FULL, async ($, on) => {
@@ -2361,6 +2382,68 @@ test('without the mark switch, work left running past the seam starts nothing', 
   await band.unmount()
 })
 
+const MARK_LINE = 'past the handoff mark'
+
+// A tool call in the middle of a turn, answered with a note of its own so a lost one shows; `told` is whether Claude was told to wrap up.
+async function midTurn($: any, on: any) {
+  on('tool.call', () => ({ result: { stdout: 'ok' }, context: ['another note'] }) as never)
+  const { w, band } = await pastTheSeam($, on)
+  const contextOf = async (input: Record<string, unknown> = {}): Promise<string[]> => (await $.tool.call({ tool: 'Bash', command: 'ls', ...input })).context ?? []
+  const told = async (input?: Record<string, unknown>) => (await contextOf(input)).some(item => item.includes(MARK_LINE))
+  return { w, band, contextOf, told }
+}
+
+test('a turn that passes the mark tells Claude once to wrap up, beside what the call already said', FULL, async ($, on) => {
+  const { w, band, contextOf, told } = await midTurn($, on)
+  expect(await contextOf()).toEqual(['another note'])
+  w.flags.tokens = 410_000
+  const context = await contextOf()
+  expect(context[0]).toBe('another note')
+  expect(context[1]).toContain('410K')
+  expect(context[1]).toContain('handoff_now')
+  expect(await told()).toBe(false)
+  await band.unmount()
+})
+
+test('tool calls that finish together past the mark tell Claude once', FULL, async ($, on) => {
+  const { w, band, told } = await midTurn($, on)
+  w.flags.tokens = 410_000
+  expect((await Promise.all([told(), told(), told()])).filter(Boolean)).toHaveLength(1)
+  await band.unmount()
+})
+
+test('a session cleared past the mark is told again when it next passes it', FULL, async ($, on) => {
+  const { w, band, told } = await midTurn($, on)
+  w.flags.tokens = 410_000
+  expect(await told()).toBe(true)
+  await w.flags.onClear?.()
+  expect(await told()).toBe(true)
+  await band.unmount()
+})
+
+test('a subagent past the mark is never told, and the main session still is', FULL, async ($, on) => {
+  const { w, band, told } = await midTurn($, on)
+  w.flags.tokens = 410_000
+  expect(await told({ agentId: 'a1' })).toBe(false)
+  expect(await told()).toBe(true)
+  await band.unmount()
+})
+
+test('with the mark switch off, a turn past the mark is told nothing', { options: { icons: 'safe' } }, async ($, on) => {
+  const { w, band, told } = await midTurn($, on)
+  w.flags.tokens = 410_000
+  expect(await told()).toBe(false)
+  await band.unmount()
+})
+
+test('once Claude asked for the handoff, the rest of the turn is told nothing', FULL, async ($, on) => {
+  const { w, band, told } = await midTurn($, on)
+  w.flags.tokens = 410_000
+  await askHandoff($)
+  expect(await told()).toBe(false)
+  await band.unmount()
+})
+
 test('a refused clear at the mark is tried again every half second, and the handoff goes once it lands', FULL, async ($, on) => {
   const { w, band } = await atTheMark($, on)
   w.flags.clearFails = true
@@ -2384,4 +2467,213 @@ test('handoff_now is registered at session start with the seam in its descriptio
   await $.session.start({ cwd: 'C:/work/proj' } as never)
   expect(tools.map(tool => tool.name)).toEqual(['handoff_now'])
   expect(tools[0]!.description).toContain('refused below 150K tokens')
+})
+
+// The `ending` state as a reload finds it: `kept` is what the module before the reload left, `set` every value written since.
+function endingState(on: any, kept: unknown = undefined) {
+  const set: unknown[] = []
+  let current = kept
+  on('state.set', (_$: unknown, e: { plugin: string; key: string; value: unknown }) => {
+    if (e.plugin === 'mod-wrap-up' && e.key === 'ending') set.push((current = e.value))
+    return { value: { isSet: true, version: 1 } }
+  })
+  on('state.get', (_$: unknown, e: { plugin: string; key: string }) => ({ value: { value: e.plugin === 'mod-wrap-up' && e.key === 'ending' ? current : undefined, version: 0 } }))
+  return set
+}
+
+const countdownLog = (w: World) => logLines(w).map(line => line.split('\t')).filter(([, , kind]) => kind === 'countdown').map(([, session, , outcome, counts]) => `${session} ${outcome} ${counts}`)
+const TURN_END = { session: 's1', at: expect.any(Number), isAborted: false, asked: null }
+
+const STOPS: [string, ($: any, w: World, band: any) => Promise<unknown>][] = [
+  ['cancel', (_$, _w, band) => band.press({ key: 'wrap-up-countdown-cancel' })],
+  ['draft', async (_$, w) => {
+    w.flags.draft = 'half a thought'
+    await w.clock.advance(1000)
+  }],
+  ['new-turn', $ => $.turn.start({ turnId: 't2' })],
+  ['session-end', $ => $.session.end({ reason: 'clear', sessionId: 's1', resume: {} })],
+]
+
+for (const [reason, stop] of STOPS) {
+  test(`a countdown ended by ${reason} leaves no turn end in state and one log line that says so`, FULL, async ($, on) => {
+    const set = endingState(on)
+    const { w, band } = await atTheMark($, on)
+    expect(set).toEqual([TURN_END])
+    await w.clock.advance(2000)
+    await stop($, w, band)
+    await w.clock.advance(10_000)
+    expect(set).toEqual([TURN_END, null])
+    expect(countdownLog(w)).toEqual([`s1 ${reason} tokens=132000 left=3`])
+    expect(w.clears).toHaveLength(0)
+    await band.unmount()
+  })
+}
+
+// What each end of a countdown that ran to zero is logged as; the retries of a refused clear take 5 s more.
+const ENDS: [string, () => unknown, boolean, () => Map<string, string>][] = [
+  ['cleared', () => UPDATE('HANDOFF-TWO'), false, () => autoFiles()],
+  ['clear-refused', () => UPDATE('HANDOFF-TWO'), true, () => autoFiles()],
+  ['update-failed', () => FAILED, false, () => autoFiles()],
+  ['no-handoff', () => UPDATE(''), false, () => autoFiles(emptyLedger(1, 's1'))],
+]
+
+for (const [outcome, reply, clearFails, files] of ENDS) {
+  test(`a countdown that ran out and ended as ${outcome} leaves no turn end in state and one log line that says so`, FULL, async ($, on) => {
+    const set = endingState(on)
+    const { w, band } = await atTheMark($, on, files(), reply)
+    w.flags.clearFails = clearFails
+    await w.clock.advance(5000)
+    await w.clock.advance(1)
+    for (let retry = 0; retry < 10; retry += 1) await w.clock.advance(500)
+    expect(set).toEqual([TURN_END, null])
+    expect(countdownLog(w)).toEqual([`s1 ${outcome} tokens=132000 left=0`])
+    await band.unmount()
+  })
+}
+
+test('a new turn during the turn end\'s own ledger update stops the handoff before its card draws, and the log line has no seconds left', FULL, async ($, on) => {
+  const waits: ((value: unknown) => void)[] = []
+  const set = endingState(on)
+  const { w, band } = await atTheMark($, on, autoFiles(), () => new Promise(resolve => waits.push(resolve)))
+  await $.turn.start({ turnId: 't2' } as never)
+  waits[0]!(UPDATE('HANDOFF-TWO'))
+  await w.clock.advance(10_000)
+  expect(set).toEqual([TURN_END, null])
+  expect(countdownLog(w)).toEqual(['s1 new-turn tokens=132000'])
+  expect(await band.find({ key: 'wrap-up-countdown-card' })).toBeUndefined()
+  expect(w.clears).toHaveLength(0)
+  await band.unmount()
+})
+
+test('below the marks a turn end leaves nothing in state and no countdown line in the log', FULL, async ($, on) => {
+  const set = endingState(on)
+  const { w, band } = await pastTheSeam($, on)
+  w.flags.tokens = 60_000
+  await $.turn.complete(MAIN_TURN)
+  await w.clock.advance(10_000)
+  expect(set).toEqual([TURN_END, null])
+  expect(logLines(w)).toHaveLength(1)
+  expect(countdownLog(w)).toEqual([])
+  await band.unmount()
+})
+
+// A module loaded again after a turn end past the mark, with what the one before it left in state.
+async function reloaded($: any, on: any, kept: unknown) {
+  on('tool.register', (_$: unknown, e: { name: string }) => ({ value: { tool: `mcp__mod-wrap-up__${e.name}` } }))
+  const set = endingState(on, kept)
+  const { w, band } = await pastTheSeam($, on)
+  w.flags.percent = 66
+  w.flags.tokens = 132_000
+  await $.session.start({ cwd: 'C:/work/proj' })
+  return { w, band, set }
+}
+const KEPT = { session: 's1', at: 1, isAborted: false, asked: null }
+
+test('a reload during a countdown starts it again from state and logs it, and the handoff goes on', FULL, async ($, on) => {
+  const { w, band, set } = await reloaded($, on, KEPT)
+  await w.clock.advance(1)
+  expect(await band.find({ type: 'Text', text: COUNTDOWN_LINE })).toBeDefined()
+  expect(countdownLog(w)).toEqual(['s1 reload tokens=132000'])
+  await w.clock.advance(5000)
+  await w.clock.advance(1)
+  expect(w.clears).toEqual(['clear'])
+  expect(set).toEqual([null])
+  expect(countdownLog(w)).toEqual(['s1 reload tokens=132000', 's1 cleared tokens=132000 left=0'])
+  await band.unmount()
+})
+
+test('a reload keeps the note Claude gave handoff_now for the next session, at a break too', { options: { icons: 'safe' } }, async ($, on) => {
+  const { w, band } = await reloaded($, on, { ...KEPT, asked: { note: 'Run the migration next' } })
+  w.flags.percent = 55
+  w.flags.tokens = 110_000
+  await w.clock.advance(1)
+  expect(await band.find({ type: 'Text', text: SEAM_LINE })).toBeDefined()
+  await w.clock.advance(5000)
+  await w.clock.advance(1)
+  expect(w.submittedText[0]).toContain('Next step, as written before the clear:\nRun the migration next')
+  await band.unmount()
+})
+
+test('a reload with no turn end in state starts nothing', FULL, async ($, on) => {
+  const { w, band, set } = await reloaded($, on, null)
+  await w.clock.advance(10_000)
+  expect(await band.find({ key: 'wrap-up-countdown-card' })).toBeUndefined()
+  expect([w.clears, set, countdownLog(w)]).toEqual([[], [], []])
+  await band.unmount()
+})
+
+test('a reload that turned the automatic handoff off starts nothing and drops the turn end', { options: { ...FULL.options, auto_handoff: false } }, async ($, on) => {
+  const { w, band, set } = await reloaded($, on, KEPT)
+  await w.clock.advance(10_000)
+  expect([w.clears, set, countdownLog(w)]).toEqual([[], [null], []])
+  await band.unmount()
+})
+
+test('a queued turn that starts right after a reload stops the handoff the reload would start again', FULL, async ($, on) => {
+  const { w, band, set } = await reloaded($, on, KEPT)
+  await $.turn.start({ turnId: 't2' } as never)
+  await w.clock.advance(10_000)
+  expect(await band.find({ key: 'wrap-up-countdown-card' })).toBeUndefined()
+  expect([w.clears, set, countdownLog(w)]).toEqual([[], [null], ['s1 new-turn tokens=132000']])
+  await band.unmount()
+})
+
+// A turn told to wrap up at the mark, then its end's countdown.
+async function toldThenCounting($: any, on: any) {
+  const turn = await midTurn($, on)
+  turn.w.flags.tokens = 410_000
+  expect(await turn.told()).toBe(true)
+  await $.turn.complete(MAIN_TURN)
+  await turn.w.clock.advance(1)
+  expect(await turn.band.find({ key: 'wrap-up-countdown-card' })).toBeDefined()
+  return turn
+}
+
+test('a new turn that stops the countdown at the mark is told to wrap up again, once', FULL, async ($, on) => {
+  const { band, told } = await toldThenCounting($, on)
+  await $.turn.start({ turnId: 't2' } as never)
+  expect([await told(), await told()]).toEqual([true, false])
+  await band.unmount()
+})
+
+test('after Cancel at the mark the next turn is not told again', FULL, async ($, on) => {
+  const { band, told } = await toldThenCounting($, on)
+  await band.press({ key: 'wrap-up-countdown-cancel' })
+  await $.turn.start({ turnId: 't2' } as never)
+  expect(await told()).toBe(false)
+  await band.unmount()
+})
+
+test('Cancel at the mark keeps the next turn quiet even when Claude was never told', FULL, async ($, on) => {
+  const { w, band, told } = await midTurn($, on)
+  w.flags.tokens = 410_000
+  await $.turn.complete(MAIN_TURN)
+  await w.clock.advance(1)
+  await band.press({ key: 'wrap-up-countdown-cancel' })
+  await $.turn.start({ turnId: 't2' } as never)
+  expect(await told()).toBe(false)
+  await band.unmount()
+})
+
+test('after a draft stops the countdown at the mark, the next turn is not told again', FULL, async ($, on) => {
+  const { w, band, told } = await toldThenCounting($, on)
+  w.flags.draft = 'half a thought'
+  await w.clock.advance(1000)
+  await $.turn.start({ turnId: 't2' } as never)
+  expect(await told()).toBe(false)
+  await band.unmount()
+})
+
+test('a prompt that stops a handoff_now countdown at the mark carries no cancelled note, and its turn is told to wrap up again', FULL, async ($, on) => {
+  const { w, band, told } = await midTurn($, on)
+  w.flags.tokens = 410_000
+  expect(await told()).toBe(true)
+  await askHandoff($)
+  await $.turn.complete(MAIN_TURN)
+  await w.clock.advance(1)
+  await $.prompt.submit({ text: 'one more thing', wait: false, origin: COMPOSER } as never)
+  await $.turn.start({ turnId: 't2' } as never)
+  expect((w.submitted[0] ?? []).some(item => item.includes(CANCELLED))).toBe(false)
+  expect(await told()).toBe(true)
+  await band.unmount()
 })

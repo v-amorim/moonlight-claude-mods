@@ -1,6 +1,6 @@
 // mod-wrap-up / hooks/ledger.ts, by v-amorim
 // The run ledger: an append-only record of goal, decisions and tasks, plus the prompts and decisions of the automatic handoff.
-import { LANGUAGE_RULE, NAMES_RULE, NAMES_SCHEMA, parseNames, sessionName, skillBody, topicName, type Names } from './handoff'
+import { LANGUAGE_RULE, NAMES_RULE, NAMES_SCHEMA, parseNames, sessionName, skillBody, takenRule, topicName, type Names } from './handoff'
 
 export type LedgerDecision = { id: string; text: string; at: number; supersededBy?: string }
 export type LedgerTask = { id: string; text: string; status: 'open' | 'done'; at: number }
@@ -229,7 +229,7 @@ export const AUTO_SCHEMA = {
 }
 
 // Ledger plus the turns since the last handoff; the skill's template shapes the handoff field.
-export const autoPrompt = (skillText: string, words: number, ledger: Ledger, turns: string) =>
+export const autoPrompt = (skillText: string, words: number, ledger: Ledger, turns: string, taken: readonly string[] = []) =>
   [
     `<ledger>\n${digest(ledger, turns)}\n</ledger>`,
     `<turns>\n${turns}\n</turns>`,
@@ -237,7 +237,7 @@ export const autoPrompt = (skillText: string, words: number, ledger: Ledger, tur
     'First list what the turns changed in the ledger: new decisions, decisions they replace, tasks opened or finished, problems faced and their fix or lesson (what broke, what the assistant got wrong), ideas parked or rejected, pick-board results, and the goal or run state if either moved. Leave the ledger alone where the turns say nothing.',
     'For a pick, copy the pick line verbatim from the turns (for example "link-colour: C") and never invent one; leave "picks" empty when the turns quote none. A problem or idea already in the ledger is not listed again, except a problem whose fix is now known.',
     `Then write the handoff for the whole session from the ledger and the turns, in the "handoff" field. The restore message inlines the ledger's open tasks and live decisions, so leave the Decisions and Open tasks sections out of the handoff and spend its words on current state, run state and what is mid-flight. Follow this template and these rules otherwise, except for the reply format, which is the JSON below. The cap is ${words} words, which replaces any other cap.`,
-    `Last, ${NAMES_RULE} Put them in the "names" field.`,
+    `Last, ${NAMES_RULE}${takenRule(taken)} Put them in the "names" field.`,
     '',
     skillBody(skillText),
     '',

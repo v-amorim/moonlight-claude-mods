@@ -39,6 +39,7 @@ export default {
   "auto": {
     "countdown": "Context at {tokens} ({percent}%), handing off in {seconds} s",
     "seamCountdown": "Context at {tokens} ({percent}%), handing off at a break in {seconds} s",
+    "midTurn": "The context holds {tokens} tokens ({percent}%), past the handoff mark. Finish the step you are on and start nothing new. Then call handoff_now with the next step in continue_with, and end your turn. Do this even in the middle of a task: the next session carries on from the handoff.",
     "nextStep": "Next step, as written before the clear:\n{note}",
     "cancelled": "The handoff Claude asked for was cancelled, so the context was NOT cleared. Carry on in this session and do not call handoff_now again for this break.",
     "recall": "From this chain's ledger, these entries may answer the message:",

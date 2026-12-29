@@ -1,5 +1,5 @@
 // mod-wrap-up / hooks/titles.ts, by v-amorim: session names that share their chain's topic; pure, the reads stay in register.tsx.
-import type { Names } from './handoff'
+import { NAME_MAX, type Names } from './handoff'
 import text from './text'
 
 const ARROW = text.link
@@ -42,6 +42,14 @@ export const titled = (topic: string, hop: number, own: string) => (!own ? '' : 
 
 // A colon or a hash in a name that becomes the topic would split the next title at the wrong place.
 const asTopic = (name: string) => name.replace(/[:#]/g, ' ').replace(/\s+/g, ' ').trim()
+
+// The model is told which topics are in use; when it repeats one anyway, a number keeps the two chains apart.
+export function freeTopic(topic: string, taken: readonly string[]) {
+  const used = new Set(taken.map(name => name.toLowerCase()))
+  let name = topic
+  for (let n = 2; name && used.has(name.toLowerCase()); n += 1) name = `${topic.slice(0, NAME_MAX - ` ${n}`.length).trimEnd()} ${n}`
+  return name
+}
 
 // The latest custom-title row of a transcript, which is the session's name now. A row of another session (a resume copies rows) is skipped.
 export function latestTitle(transcript: string, session: string) {

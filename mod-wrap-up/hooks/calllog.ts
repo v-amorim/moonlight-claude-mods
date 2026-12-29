@@ -4,7 +4,7 @@ export const LOG_KEEP = 300
 
 export type CallLog = { at: number; session: string; kind: string; outcome: string; added: Record<string, number> }
 
-// One line per model call, so an entry missing from the ledger can be traced to the call that dropped it.
+// One line per model call, so an entry missing from the ledger can be traced to the call that dropped it, and one per countdown with how it ended.
 export async function logCall($: EngineInterface, dir: string, chain: string, entry: CallLog) {
   try {
     const file = `${dir}/${chain}.log`

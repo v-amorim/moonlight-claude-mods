@@ -73,12 +73,12 @@ export const THREADS_SYSTEM = [
   "Write each thread label and detail in the language the user writes in, judged from the user's most recent messages in the transcript; keep code, paths, commands, identifiers and the engineering jargon engineers say in English (commit, branch, deploy, snapshot) in English. Session names are always English.",
 ].join(' ')
 
-export const threadsPrompt = (transcript: string) =>
+export const threadsPrompt = (transcript: string, taken: readonly string[] = []) =>
   [
     `<transcript>\n${transcript}\n</transcript>`,
     '',
     'Group what is worth carrying over (goals, decisions, open tasks, files in play, constraints) into 2 to 4 threads, most important first.',
-    `Then ${NAMES_RULE}`,
+    `Then ${NAMES_RULE}${takenRule(taken)}`,
     'Fill this template:',
     '{ "threads": [ { "label": "a short name, at most 5 words, no commas", "detail": "what the thread covers, one sentence, at most 25 words" } ], "names": { "topic": "the subject every session of this work shares", "this": "name for this session", "next": "name for the next session" } }',
   ].join('\n')
@@ -100,7 +100,10 @@ const MAX_THREADS = 4
 export const NAME_MAX = 16
 
 // The card and the automatic handoff ask for names with the same words.
-export const NAMES_RULE = `name the sessions for /rename: "topic" is the project or subject every session of this work shares (for example jellyfin or moonlight), the same for this session and the next; "this" is the work this session did, "next" is the work a fresh session picks up. Each name starts with the issue key when the session names one, then one or two words in English, even when the conversation is in another language, at most ${NAME_MAX} characters.`
+export const NAMES_RULE = `name the sessions for /rename: "topic" is the one piece of work every session of this chain shares, named by its feature or problem and never only by the project, the folder or a theme, the same for this session and the next; "this" is the work this session did, "next" is the work a fresh session picks up. Each name starts with the issue key when the session names one, then one or two words in English, even when the conversation is in another language, at most ${NAME_MAX} characters.`
+
+// Two chains under one topic read as one in /resume, so a new chain is told which are in use.
+export const takenRule = (taken: readonly string[]) => (taken.length ? ` Other work already uses these topics, so "topic" is none of them: ${taken.join(', ')}.` : '')
 
 // The /rename names for the session being left and the fresh one, and the topic their chain shares; empty when Haiku proposed none that fits.
 export type Names = { this: string; next: string; topic: string }
