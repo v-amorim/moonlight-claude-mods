@@ -47,10 +47,10 @@ const diskOf = () => {
 
 type Rig = { files: Record<string, string>; store: Map<string, unknown>; events: string[]; opened: string[]; band: (props?: Record<string, unknown>, surface?: string) => Promise<any> }
 
-type RigOptions = { store?: [string, unknown][]; env?: Record<string, string>; extra?: Record<string, string>; hidden?: boolean; storeDown?: boolean }
+type RigOptions = { store?: [string, unknown][]; env?: Record<string, string>; extra?: Record<string, string>; hidden?: boolean; hosted?: boolean; storeDown?: boolean }
 
 // Over a fake disk and store: every settings write, CLI call and command lands in `events`, in order.
-const rig = ($: any, on: any, { store: initial = [], env = {}, extra = {}, hidden = false, storeDown = false }: RigOptions = {}): Rig => {
+const rig = ($: any, on: any, { store: initial = [], env = {}, extra = {}, hidden = false, hosted = false, storeDown = false }: RigOptions = {}): Rig => {
   const files = { ...diskOf(), ...extra }
   const store = new Map<string, unknown>(initial)
   const events: string[] = []
@@ -85,7 +85,7 @@ const rig = ($: any, on: any, { store: initial = [], env = {}, extra = {}, hidde
     store.set(e.key, e.value)
     return { value: undefined } as never
   })
-  on('state.get', (_$: unknown, e: { key: string }) => ({ value: { value: e.key === 'hidden' && hidden ? true : undefined } }) as never)
+  on('state.get', (_$: unknown, e: { key: string }) => ({ value: { value: (e.key === 'hidden' && hidden) || (e.key === 'host' && hosted) ? true : undefined } }) as never)
   on('ui.open', (_$: unknown, e: { id: string }) => {
     opened.push(e.id)
     return { value: { isPlaced: true } }
@@ -406,6 +406,24 @@ test('cards: buttons post tips', async ($, on) => {
   await ui.pointer({ in: 'card-update-run', type: 'leave', x: 0, y: 0 })
   await hover(ui, 'card-update-skip')
   expect(await ui.find({ type: 'Text', text: / hides this card until another version comes out$/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('cards: with mod-menu drawing the row, the welcome card lends it no tip of its own', async ($, on) => {
+  const { band } = rig($, on, { hosted: true })
+  const ui = await band()
+  await eventually(ui, () => hasCard(ui, 'card-welcome'))
+  expect(await ui.find({ key: 'menu-beacon-entry-manager' })).toBeDefined()
+  const lent = async () => JSON.stringify(await ui.find({ key: 'menu-hosted' }))
+  // A blank one would also hide the tip another mod lends.
+  expect(await lent()).not.toContain('menu-tip')
+  // Open setup's tip stays in this mod's drawing, one row below it: on mod-menu's tip row.
+  const reveal = await ui.find({ key: 'card-open-tip' })
+  expect(reveal?.props).toMatchObject({ position: 'absolute', bottom: -1, display: 'none' })
+  expect(JSON.stringify(reveal)).toContain(' opens the Mods pane to pick, turn on and update mods')
+  await hover(ui, 'card-welcome-skip')
+  expect(await lent()).toContain(' hides this card, the gear still opens the pane')
+  expect(await lent()).not.toContain('card-open-tip')
   await ui.unmount()
 })
 

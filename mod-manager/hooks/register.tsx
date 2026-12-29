@@ -655,9 +655,10 @@ export const register: Register = (on, options) => {
     bandIsWorking = e.props.isWorking
     // A card that fails to draw must not take the pill row with it: one throw in this hook drops the whole band.
     const card = await bandCard($, { Box, Button, Client, Link, Text }, e.props.maxRows, e.props.isWorking).catch(() => null)
-    // A Button cannot post a tip, so Open setup's tip lies hidden over the tip row and shows while its pill is lit; padded to cover what is under it.
+    const hosted = (await $.state.get({ plugin: 'mod-menu', key: 'host' })).value === true
+    // A Button cannot post a tip, so Open setup's lies hidden over the tip row (mod-menu's when hosted, one line below), padded to cover it.
     const openTip = (card as { props?: { key?: unknown } } | null)?.props?.key === 'card-welcome-block' ? (
-      <Box key="card-open-tip" position="absolute" top={0} left={0} display="none" hover={{ scope: OPEN_SETUP_SCOPE, display: 'flex' }}>
+      <Box key="card-open-tip" position="absolute" {...(hosted ? { bottom: -1 } : { top: 0 })} left={0} display="none" hover={{ scope: OPEN_SETUP_SCOPE, display: 'flex' }}>
         {tipLine({ Box, Text }, `${text.cardOpenSetup}: ${text.tipCardOpen}`.padEnd(Math.max(0, e.props.bodyColumns - 2)))}
       </Box>
     ) : null
@@ -670,14 +671,13 @@ export const register: Register = (on, options) => {
     const shown = await isOpen($)
     const { group, row, rest, tip } = splitRow(await next(e))
     // Opening the pane from here queues nothing, so the entry stays live mid-turn.
-    const hosted = (await $.state.get({ plugin: 'mod-menu', key: 'host' })).value === true
     const entry = menuEntry({ Box, Client, Text }, look.nerd, 'manager', { label: look.glyph.gear, hosted, isOpen: shown, idle: THEME.pill, isBusy: isOpening, still, labels })
 
     // splitRow types the tip as unknown (shared pills.tsx); it is always a menu-tip child of the row stack.
     const tipNow = (toastTip ? tipLine({ Box, Text }, toastTip) : tipShown ? tipLine({ Box, Text }, text.pillTip) : tip) as RenderChildren
-    // Keyed as the tip row, so the next mod's splitRow takes it as the tip and never as one more row.
-    const tipSlot = openTip ? <Box key="menu-tip" flexDirection="column">{tipNow ?? tipLine({ Box, Text }, ' ')}{openTip}</Box> : tipNow
-    return pillRow({ Box, Client, Text }, look.nerd, [entry, ...group], row, [...toastCards({ Box, Client, Text }, toasts, look, text.tipToast), ...(card ? [card] : []), ...rest], tipSlot, e.props.bodyColumns)
+    // Keyed as the tip row for the next mod's splitRow; never lent to mod-menu, where Claude Code refuses another mod's hover scope.
+    const tipSlot = openTip && !hosted ? <Box key="menu-tip" flexDirection="column">{tipNow ?? tipLine({ Box, Text }, ' ')}{openTip}</Box> : tipNow
+    return pillRow({ Box, Client, Text }, look.nerd, [entry, ...group], row, [...toastCards({ Box, Client, Text }, toasts, look, text.tipToast), ...(card ? [card] : []), ...rest, ...(openTip && hosted ? [openTip] : [])], tipSlot, e.props.bodyColumns)
   })
 
   on('ui.message', async ($, e, next) => {

@@ -30,6 +30,15 @@ test('the hidden entries of every mod draw as one row, led by the tip a mod lent
   await band.unmount()
 })
 
+test('with no lent tip the tip row keeps its line and writes nothing over a tip a card draws there', async ($, on) => {
+  stub(on)
+  const band = await $.ui.mount(listOf([{ plugin: 'mod-skill-panel', tree: hostedRow('skills') }]))
+  const tip = await band.find({ key: 'menu-tip' })
+  expect(tip?.props.height).toBe(1)
+  expect(JSON.stringify(tip)).not.toContain('"type":"Text"')
+  await band.unmount()
+})
+
 test('a leave, which posts no id, still reaches the mod that owns the entry', async ($, on) => {
   stub(on)
   const relayed: unknown[] = []

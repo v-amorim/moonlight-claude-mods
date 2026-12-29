@@ -90,7 +90,8 @@ export const register: Register = (on, options) => {
     for (const { plugin, props } of found) owners.set(props.id, plugin).set(`menu-entry-${props.id}`, plugin)
     for (const { plugin, node } of readouts) for (const key of clientKeysOf(node)) owners.set(key, plugin)
     const { Box, Client, Text } = $.ui.resolve(e)
-    const tip = e.props.rows.map(row => hiddenTipOf(row.tree)).find(Boolean) ?? null
+    // Blank as an empty Box: a space would erase a letter of the tip mod-manager's first-run card draws over this line.
+    const tip = e.props.rows.map(row => hiddenTipOf(row.tree)).find(Boolean) ?? <Box key="menu-tip" height={1} />
     const entries = found.map(({ props }) => entryPad({ Box, Client, Text }, props.nerd === true, props))
     const row = readouts.map(({ node }) => revive({ Client }, node))
 
