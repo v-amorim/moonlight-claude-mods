@@ -949,6 +949,7 @@ async function holdRisky($: EngineInterface, next:{ signal: AbortSignal }, risk:
   held = mine
   pauseAt = 0
   let isSilent = false
+  let failure = ''
   try {
     next.signal.addEventListener('abort', wake, { once: true })
     mine.report = await measure(ioOf($), risk)
@@ -981,8 +982,9 @@ async function holdRisky($: EngineInterface, next:{ signal: AbortSignal }, risk:
         }
       }
     }
-  } catch {
+  } catch (error) {
     mine.decision = 'error'
+    failure = error instanceof Error ? error.message : String(error)
   } finally {
     if (held === mine) held = null
     wake()
@@ -1002,6 +1004,11 @@ async function holdRisky($: EngineInterface, next:{ signal: AbortSignal }, risk:
   if (mine.decision === 'idle') {
     waiting.set(keyOf(command), { held: mine, answer: null })
     return { deny: idleDeny }
+  }
+  // The card broke, not the command: the chip keeps it. Without a report the card could not be drawn again.
+  if (mine.decision === 'error' && mine.report) {
+    waiting.set(keyOf(command), { held: mine, answer: null })
+    return { deny: fill(text.deny.broken, { error: failure }) }
   }
   const why = mine.decision === 'cancel' && mine.reason ? fill(text.refusal.cancelWhy, { said: mine.reason }) : refusal(mine.decision)
   return { deny: fill(text.deny.heldWhy, { why, reason: mine.risk.reason, summary: mine.report?.summary ?? mine.risk.label }) }

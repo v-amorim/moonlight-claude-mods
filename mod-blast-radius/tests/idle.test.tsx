@@ -22,7 +22,7 @@ const asGiven = (path: string) => path.replace(/\\/g, '/').replace(/^.*?(?=[A-Za
 
 // Everything the engine would answer; `labels` is mod-menu's pill-label mode.
 function world(on: (event: string, handler: (...args: any[]) => unknown) => void, labels?: string, verdict = 'allow', host = false) {
-  const seen = { ran: 0, argv: [] as string[], sent: [] as string[], isOsLost: false }
+  const seen = { ran: 0, argv: [] as string[], sent: [] as string[], isOsLost: false, isWaitLost: false }
   const clock = mock.clock(on as never)
   on('prompt.submit', (_$: unknown, e: { text: string }) => {
     seen.sent.push(e.text)
@@ -51,6 +51,7 @@ function world(on: (event: string, handler: (...args: any[]) => unknown) => void
     seen.argv.push(e.argv.join(' '))
     if (e.argv[0] === 'git') return { value: { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository' } }
     await sleep(5)
+    if (seen.isWaitLost) throw new Error('spawn failed')
     return { value: { exitCode: 0, stdout: '', stderr: '' } }
   })
   on('ui.toast', () => ({ value: {} }))
@@ -331,6 +332,23 @@ test('a click reopens the card; Run is stored and the next identical call passes
   await click(band, 'blast-cancel')
   await band.input({ key: 'blast-reason', text: '', kind: 'submit' })
   await again
+  await band.unmount()
+})
+
+test('a card that breaks while it waits keeps its command on the chip, names the error, and Run there lets the next call pass', IDLE, async ($, on) => {
+  const { seen } = world(on)
+  seen.isWaitLost = true
+  const result = (await $.tool.call({ tool: 'Bash', command: COMMAND })) as { deny: string }
+  expect(seen.ran).toBe(0)
+  expect(result.deny).toContain('no way to wait')
+  expect(result.deny).toContain('from the chip')
+
+  const band = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
+  await click(band, 'blast-wait')
+  expect(await labelOf(band, 'blast-run')).toBe(' Delete 2 files ')
+  await click(band, 'blast-run')
+  await $.tool.call({ tool: 'Bash', command: COMMAND })
+  expect(seen.ran).toBe(1)
   await band.unmount()
 })
 
