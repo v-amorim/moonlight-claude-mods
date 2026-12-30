@@ -351,6 +351,8 @@ test('the pill announces a choice once per change, beside its tip, and clears it
     expect(hovers(pill.posts)).toEqual(['code'])
     older(pill, 600)
     pill.tick()
+    // The hover waited for the click to be delivered.
+    pill.tick()
     expect(pill.posts.at(-1)).toEqual({ type: 'copy-hover', id: 't', what: null })
 
     const quiet = fakeSurface()

@@ -2,7 +2,7 @@
 // Draws the mod list rows with status marks, tips and theme colors.
 import type { ClientModule } from 'claude-code'
 
-import { HOVER_STEPS, HOVER_TICK_MS, hoverMix, postTip, stepToward } from './entry'
+import { HOVER_STEPS, HOVER_TICK_MS, hoverMix, postClick, postTip, stepToward } from './entry'
 import type { Tip } from './entry'
 import { COST_CELLS, costPill, gearPill } from './cost'
 import { cardFill, sepText } from './look'
@@ -78,7 +78,7 @@ const ModList: ClientModule<ListProps, State> = (props, surface) => {
       if (!isClick) postTip(surface, row >= 0 ? `manager-row-${rows[row]!.index}` : 'manager-row', row >= 0 ? (zone === 0 ? { ...switchTip, label: rows[row]!.name } : zone === 2 ? { glyph: costGlyph, label: costLabel, text: rows[row]!.cost! } : { glyph: gear, label: rows[row]!.name, text: openTip }) : null)
     }
     if (!isClick) return
-    surface.post({ type: zone === 0 ? 'toggle' : 'select', index: rows[row]!.index } satisfies ListMessage)
+    postClick(surface, { type: zone === 0 ? 'toggle' : 'select', index: rows[row]!.index } satisfies ListMessage)
   })
 
   return (

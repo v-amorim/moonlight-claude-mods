@@ -2,6 +2,8 @@
 // Tests the hover card's Show all / Show less control: cut, opened, held, reset, tip, icon modes.
 import { expect, test } from 'claude-code/testing'
 
+import { CLICK_HOLD_MS } from '../hooks/entry'
+
 const withPointer = <T,>(m: T) => m as T & { pointer(e: object): Promise<unknown> }
 
 const neutral = (path: string) => path.replace(/\\/g, '/').replace(/^[A-Za-z]:/, '')
@@ -130,6 +132,7 @@ test('the Show all tip reaches the pane footer', { options: { icons: 'safe' } },
   await ui.pointer({ in: MORE_ID, type: 'down', button: 'left', x: 1, y: 0 })
   await ui.pointer({ in: MORE_ID, type: 'leave', x: 0, y: 0 })
   await ui.pointer({ in: MORE_ID, type: 'move', x: 1, y: 0 })
+  await ui.advance(CLICK_HOLD_MS)
   expect(await ui.find({ type: 'Text', text: / · cuts it back to two lines$/ })).toBeDefined()
   await ui.unmount()
 })

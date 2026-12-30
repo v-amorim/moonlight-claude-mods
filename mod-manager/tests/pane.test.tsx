@@ -1,6 +1,7 @@
 // mod-manager / tests/pane.test.tsx, by v-amorim: the setup sections, the Apply card and its run
 import { expect, test } from 'claude-code/testing'
 
+import { postClick, postTip } from '../hooks/entry'
 import { THEME } from '../hooks/theme'
 
 const neutral = (path: string) => path.replace(/\\/g, '/').replace(/^[A-Za-z]:/, '')
@@ -45,10 +46,10 @@ const CATALOG = ['onmod', 'offmod', 'newmod', 'newicons', 'upmod', 'foldermod']
 
 type Rig = { ui: any; files: Record<string, string>; events: string[]; versions: { count: number }; stop: () => Promise<void> }
 
-type RigOptions = { catalog?: string[]; env?: Record<string, string>; columns?: number; version?: { exitCode: number; stdout: string }; failing?: string; extra?: Record<string, string> }
+type RigOptions = { catalog?: string[]; env?: Record<string, string>; columns?: number; version?: { exitCode: number; stdout: string }; failing?: string; extra?: Record<string, string>; lockedWrites?: boolean }
 
 // Mounts the pane over a fake disk; every write, CLI call and command the mod makes lands in `events`, in order.
-const mount = async ($: any, on: any, { catalog = CATALOG, env = {}, columns = 80, version = { exitCode: 0, stdout: '2.1.291 (Claude Code)\n' }, failing, extra = {} }: RigOptions = {}): Promise<Rig> => {
+const mount = async ($: any, on: any, { catalog = CATALOG, env = {}, columns = 80, version = { exitCode: 0, stdout: '2.1.291 (Claude Code)\n' }, failing, extra = {}, lockedWrites = false }: RigOptions = {}): Promise<Rig> => {
   const files = { ...diskOf(catalog), ...extra }
   const events: string[] = []
   const versions = { count: 0 }
@@ -58,6 +59,7 @@ const mount = async ($: any, on: any, { catalog = CATALOG, env = {}, columns = 8
     return { value: files[path]! }
   })
   on('fs.write', (_$: unknown, e: { path: string; text: string }) => {
+    if (lockedWrites) throw new Error('EPERM: settings.json is locked')
     if (neutral(e.path).endsWith('/settings.json')) events.push('write settings')
     files[neutral(e.path)] = e.text
     return { value: undefined }
@@ -322,6 +324,47 @@ test('apply: a failed install is a toast and the rest still run', async ($, on) 
   expect(await band.find({ type: 'Text', text: 'boom' })).toBeDefined()
   await band.unmount()
   await stop()
+})
+
+test('apply: a settings.json that cannot be written says so in a toast', async ($, on) => {
+  const { ui, events, stop } = await mount($, on, { lockedWrites: true })
+  const band = await $.ui.mount({ plugin: 'mod-manager', surface: 'terminal', component: 'AbovePrompt', props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 12, bodyColumns: 80, scroll: { offset: 0, bodyRows: 12 }, view: {} } } as never)
+  await ui.post({ type: 'toggle', index: await indexOfRow(ui, 'Offmod') }, { in: 'list-installed' })
+  await click(ui, 'manager-apply')
+  await settled(events, 'command reload-plugins')
+  expect(await eventually(band, () => band.find({ type: 'Text', text: 'Turn on Offmod failed' }))).toBeDefined()
+  await band.unmount()
+  await stop()
+})
+
+// Claude Code delivers one post per frame, the last one; the kit delivers them all.
+test('entry: a pointer that leaves in the same frame as the click does not replace the click', async () => {
+  const delivered: unknown[] = []
+  let frame: unknown
+  const timers = new Set<() => void>()
+  const surface = {
+    post: (data: unknown) => { frame = data },
+    every: (_ms: number, fn: () => void) => {
+      timers.add(fn)
+      return () => void timers.delete(fn)
+    },
+  }
+  const endFrame = () => {
+    if (frame !== undefined) delivered.push(frame)
+    frame = undefined
+  }
+  postTip(surface, 'manager-apply', { glyph: '', label: 'Apply', text: 'runs it' })
+  postClick(surface, { type: 'menu-entry', id: 'manager-apply' })
+  postTip(surface, 'manager-apply', null)
+  endFrame()
+  expect(delivered).toEqual([{ type: 'menu-entry', id: 'manager-apply' }])
+  for (const fire of [...timers]) fire()
+  endFrame()
+  expect(delivered[1]).toEqual({ type: 'tip', id: null })
+  expect(timers.size).toBe(0)
+  postTip(surface, 'manager-apply', null)
+  endFrame()
+  expect(delivered.length).toBe(3)
 })
 
 test('apply: held while Claude works, and a tick or toggle is ignored while it runs', async ($, on) => {

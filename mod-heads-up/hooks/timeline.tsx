@@ -2,7 +2,7 @@
 // One Client per timeline row: the pointer lights the whole row, lifted with primary-70 text on the selected row and surface-2 with accent text on the others, and the light fades out.
 import type { ClientModule, ClientSurface } from 'claude-code'
 
-import { HOVER_STEPS, HOVER_TICK_MS, hoverMix, postTip, stepToward, type EntryMessage, type Tip } from './entry'
+import { HOVER_STEPS, HOVER_TICK_MS, hoverMix, postClick, postTip, stepToward, type EntryMessage, type Tip } from './entry'
 import { cardFill } from './look'
 import { THEME } from './theme'
 
@@ -41,7 +41,7 @@ const Row: ClientModule<RowProps, State> = (props, surface) => {
     if (isOver !== base.isOver) postTip(surface, props.id, isOver ? props.tip : null)
     if (!isOver && !props.still) startFade(surface)
     surface.setState({ isOver, level: isOver ? HOVER_STEPS : props.still ? 0 : base.level })
-    if (event.type === 'down' && event.button === 'left') surface.post({ type: 'menu-entry', id: props.id } satisfies EntryMessage)
+    if (event.type === 'down' && event.button === 'left') postClick(surface, { type: 'menu-entry', id: props.id } satisfies EntryMessage)
   })
 
   // The selected row sits on surface-3 in primary-70 and bold; every other row's text is muted, and the mark says whether it is unread.

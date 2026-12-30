@@ -2,7 +2,7 @@
 // Draws the wrap-up pill and its option cards with hover tips and idle muting.
 import type { ClientModule } from 'claude-code'
 
-import { HOVER_STEPS, HOVER_TICK_MS, hoverMix, postTip, stepToward, type EntryMessage, type Tip } from './entry'
+import { HOVER_STEPS, HOVER_TICK_MS, hoverMix, postClick, postTip, stepToward, type EntryMessage, type Tip } from './entry'
 import style from './style'
 import { CAPS, THEME } from './theme'
 
@@ -98,7 +98,7 @@ const Choice: ClientModule<ChoiceProps, Hover> = (props, surface) => {
     surface.setState({ over: next, at: Date.now(), tipId: isClick ? (surface.state?.tipId ?? null) : tipId, levels })
     if (!props.still && levels.some((level, index) => level > 0 && index !== next)) startFade(surface)
     if (!isClick) return
-    surface.post({ type: 'menu-entry', id: isFolded ? `${props.id}-open` : next >= 0 ? props.options[next]!.id : props.id } satisfies EntryMessage)
+    postClick(surface, { type: 'menu-entry', id: isFolded ? `${props.id}-open` : next >= 0 ? props.options[next]!.id : props.id } satisfies EntryMessage)
   })
 
   const option = (index: number) => {

@@ -2,7 +2,7 @@
 // The pane's list: a card per loop, two rows each, its gates under it when clicked.
 import type { ClientModule, RenderChildren } from 'claude-code'
 
-import { postTip } from './entry'
+import { postClick, postTip } from './entry'
 import { cardFill, lookFor } from './look'
 import marks from './marks'
 import { countGates, cutText, formatElapsed, gaugeColor, formatTokens, groupGates, modelInfo, stripCells, type Gate, type GateState, type Row } from './progress'
@@ -97,9 +97,9 @@ const Loops: ClientModule<LoopsProps, SpinState> = (props, surface) => {
     }
     if (event.type !== 'down' || event.button !== 'left' || at < 0) return
     const task = taskOf(at)
-    if (task) surface.post({ type: 'task', id: task.id } satisfies LoopsMessage)
-    else if (isFold) surface.post({ type: 'fold', id: rows[lines[at]!.loop]!.id } satisfies LoopsMessage)
-    else surface.post({ type: 'toggle', id: rows[lines[at]!.loop]!.id } satisfies LoopsMessage)
+    if (task) postClick(surface, { type: 'task', id: task.id } satisfies LoopsMessage)
+    else if (isFold) postClick(surface, { type: 'fold', id: rows[lines[at]!.loop]!.id } satisfies LoopsMessage)
+    else postClick(surface, { type: 'toggle', id: rows[lines[at]!.loop]!.id } satisfies LoopsMessage)
   })
 
   // A pill on the card: rounded caps on Nerd, a space each side on safe.

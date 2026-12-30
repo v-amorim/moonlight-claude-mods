@@ -2,7 +2,7 @@
 // Draws the timeline rail of prompt stops with dots, times and click handling.
 import type { ClientModule, ClientSurface } from 'claude-code'
 
-import { HOVER_STEPS, HOVER_TICK_MS, postTip, stepToward } from './entry'
+import { HOVER_STEPS, HOVER_TICK_MS, postClick, postTip, stepToward } from './entry'
 import { cardFill } from './look'
 import { mix, THEME } from './theme'
 
@@ -59,7 +59,7 @@ const Timeline: ClientModule<TimelineProps, State> = (props, surface) => {
       if (isDimming) startFade(surface)
       if (!isClick && !isInert) postTip(surface, 'stop', stop ? { glyph, label: stop.label, text: stop.tip } : null)
     }
-    if (isClick) surface.post({ type: 'select', index } satisfies TimelineMessage)
+    if (isClick) postClick(surface, { type: 'select', index } satisfies TimelineMessage)
   })
 
   return (

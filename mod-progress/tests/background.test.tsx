@@ -2,6 +2,7 @@
 // Tests background shells and monitors: start from a tool result, owner card, end by TaskStop, notification and Stop, clock, pill count.
 import { expect, mock, test } from 'claude-code/testing'
 
+import { CLICK_HOLD_MS } from '../hooks/entry'
 import { addBg, appendTail, bandSummary, outputRoom, wrappedRows, bgIdOf, bgStartOf, buildRows, emptySnap, endBg, endOfStatus, formatClock, hasRunningBg, resyncBg, stripControl, type Snap } from '../hooks/progress'
 import { cardFill } from '../hooks/look'
 import { THEME } from '../hooks/theme'
@@ -390,6 +391,7 @@ test('a click on the card outside the task line still toggles its gates, and the
   expect(states.get('mod-progress.task')).toBeUndefined()
   expect(JSON.stringify(await pane.drawn({ in: 'loops' }))).toContain('No gates yet. Add a GATES.md')
   await pointerOn(pane, { in: 'loops', type: 'move', x: 3, y: TASK_LINE, button: 'left' })
+  await (pane as unknown as { advance: (ms: number) => Promise<void> }).advance(CLICK_HOLD_MS)
   expect((await pane.find({ type: 'Text', text: /opens this task/ }))?.text).toContain('opens this task\'s command and output')
   await pane.unmount()
 })

@@ -2,7 +2,7 @@
 // Draws the footer meter with model pill and effort levels, handling hover and clicks.
 import type { ClientModule } from 'claude-code'
 
-import { HOVER_STEPS, HOVER_TICK_MS, hoverMix, postTip, stepToward, type Tip } from './entry'
+import { HOVER_STEPS, HOVER_TICK_MS, hoverMix, postClick, postTip, stepToward, type Tip } from './entry'
 import { LEVEL_LOOK, LEVELS } from './levels'
 import style from './style'
 import { CAPS, THEME } from './theme'
@@ -92,11 +92,11 @@ const Meter: ClientModule<MeterProps, Hover> = (props, surface) => {
     const stepped = targets(litOf(props, level)).map((goal, index) => stepToward(lights[index] ?? 0, goal > 0))
     surface.setState({ ...surface.state, level, at: Date.now(), tipId: isClick ? (surface.state?.tipId ?? null) : tipId, lights: props.still ? targets(litOf(props, level)) : level !== hovered ? stepped : lights })
     if (isClick && compact) {
-      surface.post({ type: 'effort-card' } satisfies MeterMessage)
+      postClick(surface, { type: 'effort-card' } satisfies MeterMessage)
       return
     }
-    if (isClick && level >= 0) surface.post({ type: 'set', effort: LEVELS[level]! } satisfies MeterMessage)
-    if (isClick && level < 0 && isModel) surface.post({ type: 'model-menu' } satisfies MeterMessage)
+    if (isClick && level >= 0) postClick(surface, { type: 'set', effort: LEVELS[level]! } satisfies MeterMessage)
+    if (isClick && level < 0 && isModel) postClick(surface, { type: 'model-menu' } satisfies MeterMessage)
   })
   const lights = surface.state?.lights ?? targets(litOf(props, hovered))
 

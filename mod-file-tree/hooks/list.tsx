@@ -2,7 +2,7 @@
 // Draws the file tree rows with indent guides, icons and tone colors for Claude's activity.
 import type { ClientModule, RenderElement } from 'claude-code'
 
-import { HOVER_STEPS, HOVER_TICK_MS, hoverMix, mix, postTip, shimmerColor, SPIN_FRAMES, SPIN_MS, stepToward, TICK_MS } from './entry'
+import { HOVER_STEPS, HOVER_TICK_MS, hoverMix, mix, postClick, postTip, shimmerColor, SPIN_FRAMES, SPIN_MS, stepToward, TICK_MS } from './entry'
 import { cardFill } from './look'
 import { CAPS, THEME } from './theme'
 
@@ -182,7 +182,7 @@ const FileList: ClientModule<ListProps, State> = (props, surface) => {
       if (!isClick) postTip(surface, 'row', row >= 0 ? { glyph: props.glyph, label: isOpenMark ? props.openLabel : rows[row]!.tipLabel, text: isOpenMark ? rows[row]!.openTip : rows[row]!.tip } : null)
     }
     if (!isClick) return
-    surface.post({ type: isOpenMark ? 'open' : 'select', index: (props.offset ?? 0) + row } satisfies ListMessage)
+    postClick(surface, { type: isOpenMark ? 'open' : 'select', index: (props.offset ?? 0) + row } satisfies ListMessage)
   })
 
   return (

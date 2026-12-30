@@ -2,7 +2,7 @@
 // Draws the setup rows: the tick lists of mods to install or update, the Checked list and the Apply lines.
 import type { ClientModule, RenderElement } from 'claude-code'
 
-import { HOVER_STEPS, HOVER_TICK_MS, hoverMix, postTip, stepToward } from './entry'
+import { HOVER_STEPS, HOVER_TICK_MS, hoverMix, postClick, postTip, stepToward } from './entry'
 import { fadeLevels, isFading } from './list'
 import { cardFill } from './look'
 import type { Check, Step } from './plan'
@@ -46,7 +46,7 @@ const PickList: ClientModule<PickProps, State> = (props, surface) => {
       surface.setState({ row, levels: still ? (row >= 0 ? { [row]: HOVER_STEPS } : {}) : fadeLevels(levels, row) })
       if (!isClick) postTip(surface, row >= 0 ? `manager-pick-${rows[row]!.key}` : 'manager-pick', row >= 0 ? { glyph: tipGlyph, label: rows[row]!.name, text: tip } : null)
     }
-    if (isClick) surface.post({ type: 'pick', key: rows[row]!.key, kind } satisfies PickMessage)
+    if (isClick) postClick(surface, { type: 'pick', key: rows[row]!.key, kind } satisfies PickMessage)
   })
 
   return (

@@ -2,7 +2,7 @@
 // Lays out and draws the tag cloud of skill chips with hover and click.
 import type { ClientModule, RenderChildren } from 'claude-code'
 
-import { HOVER_STEPS, HOVER_TICK_MS, hoverMix, postTip, stepToward } from './entry'
+import { HOVER_STEPS, HOVER_TICK_MS, hoverMix, postClick, postTip, stepToward } from './entry'
 import { CAPS, MARK, THEME } from './theme'
 
 export type CloudGroup = { tag: string; label: string; icon: string; hex: string; tip: string; skills: { index: number; name: string; tip: string }[] }
@@ -96,7 +96,7 @@ const Cloud: ClientModule<CloudProps, State> = (props, surface) => {
       const group = chip ? groups.find(each => each.skills.some(skill => skill.index === chip.index)) : tag >= 0 ? groups[tag] : undefined
       if (!isClick) postTip(surface, chip ? `chip:${chip.index}` : tag >= 0 ? `tag:${tag}` : 'chip', group ? { glyph: group.icon, label: chip ? chip.name : group.label, text: chip ? chip.tip : group.tip } : null)
     }
-    if (isClick) surface.post({ type: 'add', index: chip.index } satisfies CloudMessage)
+    if (isClick) postClick(surface, { type: 'add', index: chip.index } satisfies CloudMessage)
   })
 
   const pill = (key: string, fill: string, body: RenderChildren) => (

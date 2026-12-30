@@ -2,7 +2,7 @@
 // Draws a card's left strip that folds its turn or tools on click.
 import type { ClientModule } from 'claude-code'
 
-import { postTip } from './entry'
+import { postClick, postTip } from './entry'
 import text from './text'
 
 export type BarProps = { kind: 'turns' | 'tools'; id: string }
@@ -17,7 +17,7 @@ const Bar: ClientModule<BarProps> = (props, surface) => {
 
   surface.onPointer(event => {
     if (event.type === 'down' && event.button === 'left') {
-      surface.post({ type: 'fold', ...props } satisfies BarMessage)
+      postClick(surface, { type: 'fold', ...props } satisfies BarMessage)
       return
     }
     const over = event.type !== 'leave'

@@ -3,7 +3,7 @@
 import type { ClientModule } from 'claude-code'
 
 import type { BarMessage, BarProps } from './bar'
-import { HOVER_STEPS, HOVER_TICK_MS, hoverMix, postTip, stepToward } from './entry'
+import { HOVER_STEPS, HOVER_TICK_MS, hoverMix, postClick, postTip, stepToward } from './entry'
 import text from './text'
 import { CAPS, THEME } from './theme'
 
@@ -48,7 +48,7 @@ const Fold: ClientModule<FoldProps, State> = (props, surface) => {
     const base = surface.state ?? { isOver: false, at: 0, level: 0 }
     const level = over === base.isOver ? base.level : latest.get(surface)?.still ? (over ? HOVER_STEPS : 0) : over ? HOVER_STEPS : base.level
     surface.setState({ isOver: over, at: Date.now(), level })
-    if (event.type === 'down' && event.button === 'left') surface.post({ type: 'fold', kind: props.kind, id: props.id } satisfies BarMessage)
+    if (event.type === 'down' && event.button === 'left') postClick(surface, { type: 'fold', kind: props.kind, id: props.id } satisfies BarMessage)
     else if (over !== base.isOver) postTip(surface, `fold-${props.id}`, over ? { glyph: '', label: text.tipLabel[props.kind], text: text.tipFold[props.kind] } : null)
   })
 

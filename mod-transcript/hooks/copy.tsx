@@ -2,7 +2,7 @@
 // Draws the copy pill whose choices copy parts of a reply on click.
 import type { ClientModule } from 'claude-code'
 
-import type { Tip, TipMessage } from './entry'
+import { postClick, postHover, type Tip, type TipMessage } from './entry'
 import { subpill } from './look'
 import text from './text'
 import { CAPS, fill, THEME } from './theme'
@@ -69,12 +69,12 @@ const wake = (surface: Surface, props: CopyProps) => {
       const ended = { ...now, note: '', noteWhat: '' }
       surface.setState(ended)
       const change = markChange(surface, props, ended)
-      if (change) surface.post(change)
+      if (change) postHover(surface, change)
     } else if (now.over !== -2 && Date.now() - now.at >= QUIET_MS) {
       const quiet = { ...now, over: -2 }
       surface.setState(quiet)
       const change = markChange(surface, props, quiet)
-      if (change) surface.post(change)
+      if (change) postHover(surface, change)
     } else if (!now.note && now.over === -2) {
       stop()
       timers.delete(surface)
@@ -111,7 +111,7 @@ const Copy: ClientModule<CopyProps, State> = (props, surface) => {
     const next = event.type === 'leave' || (!isExpanded && event.x < lead) ? -2 : isExpanded ? choiceAt(event.x) : -1
     if (event.type === 'down' && event.button === 'left' && next >= 0) {
       const choice = props.choices[next]!
-      surface.post({ type: 'copy', id: props.id, what: choice.what } satisfies CopyMessage)
+      postClick(surface, { type: 'copy', id: props.id, what: choice.what } satisfies CopyMessage)
       const copied = { over: -2, at: Date.now(), note: fill(props.copied, { what: choice.label }), noteAt: Date.now(), noteWhat: choice.what }
       surface.setState(copied)
       markChange(surface, props, copied)
@@ -122,7 +122,7 @@ const Copy: ClientModule<CopyProps, State> = (props, surface) => {
     const change = markChange(surface, props, moved)
     const now = next >= 0 ? props.choices[next]!.what : next === -1 ? 'icon' : null
     if (now === (under.get(surface) ?? null)) {
-      if (change) surface.post(change)
+      if (change) postHover(surface, change)
       return
     }
     under.set(surface, now)
@@ -130,7 +130,7 @@ const Copy: ClientModule<CopyProps, State> = (props, surface) => {
     const tip = choice
       ? { glyph: '', label: fill(text.tipCopyChoiceLabel, { what: choice.label }), text: text.tipCopyChoice[choice.what as keyof typeof text.tipCopyChoice] }
       : now === 'icon' ? { glyph: '', label: text.tipCopyLabel, text: text.tipCopyIcon } : null
-    surface.post(tipMessage(`copy-${props.id}`, tip, change))
+    postHover(surface, tipMessage(`copy-${props.id}`, tip, change))
   })
 
   const body = hasNote

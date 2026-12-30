@@ -1,7 +1,7 @@
 // mod-progress / hooks/timeline.tsx, by v-amorim: a lane per loop on one shared clock.
 import type { ClientModule } from 'claude-code'
 
-import { postTip } from './entry'
+import { postClick, postTip } from './entry'
 import { cardFill, lookFor } from './look'
 import type { LoopsMessage } from './loops'
 import marks from './marks'
@@ -33,7 +33,7 @@ const Timeline: ClientModule<TimelineProps, SpinState> = (props, surface) => {
       const row = rows[at]
       postTip(surface, 'loops', row ? { glyph: row.id === expanded ? look.glyph.expanded : look.glyph.collapsed, label: row.name, text: text.tipLane } : null)
     }
-    if (event.type === 'down' && event.button === 'left' && at >= 0) surface.post({ type: 'toggle', id: rows[at]!.id } satisfies LoopsMessage)
+    if (event.type === 'down' && event.button === 'left' && at >= 0) postClick(surface, { type: 'toggle', id: rows[at]!.id } satisfies LoopsMessage)
   })
 
   return (

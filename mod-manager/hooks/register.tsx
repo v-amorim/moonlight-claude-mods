@@ -215,7 +215,7 @@ async function applyChanges($: EngineInterface, only?: Step[]) {
     for (const step of steps) {
       const mod = step.kind === 'on' || step.kind === 'off' ? mods.find(each => each.name === step.name) : undefined
       if (!mod) continue
-      const outcome = await setEnabled(io, mod, step.kind === 'on')
+      const outcome = await setEnabled(io, mod, step.kind === 'on').catch((error: unknown) => ({ ok: false as const, reason: String(error) }))
       if (!outcome.ok) $.ui.toast(`${MARK.warn} ${fill(text.toggleFailed, { line: step.line, error: outcome.reason })}`)
       else if (outcome.needsRestart) needsRestart = true
     }

@@ -3,7 +3,7 @@
 import type { ClientModule } from 'claude-code'
 
 import { cells } from './cells'
-import { HOVER_STEPS, HOVER_TICK_MS, hoverMix, postTip, stepToward } from './entry'
+import { HOVER_STEPS, HOVER_TICK_MS, hoverMix, postClick, postTip, stepToward } from './entry'
 import type { Tip } from './entry'
 import { cardFill, sepText } from './look'
 import text from './text'
@@ -71,7 +71,7 @@ const Themes: ClientModule<ThemesProps, State> = (props, surface) => {
       // One post lands per event, so a click posts its own message and the next move posts the tip.
       if (!isClick) postTip(surface, row >= 0 ? `theme-${row}` : 'theme', row >= 0 ? { ...tip, label: rows[row]!.label } : null)
     }
-    if (isClick) surface.post({ type: 'code-theme', value: rows[row]!.value } satisfies ThemesMessage)
+    if (isClick) postClick(surface, { type: 'code-theme', value: rows[row]!.value } satisfies ThemesMessage)
   })
 
   const lead = cells(glyph)

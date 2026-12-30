@@ -3,7 +3,7 @@
 import type { ClientModule } from 'claude-code'
 
 import { cells } from './cells'
-import { HOVER_STEPS, HOVER_TICK_MS, hoverMix, postTip, stepToward } from './entry'
+import { HOVER_STEPS, HOVER_TICK_MS, hoverMix, postClick, postTip, stepToward } from './entry'
 import style from './style'
 import text from './text'
 import { CAPS, mix, THEME } from './theme'
@@ -86,7 +86,7 @@ const Chips: ClientModule<ChipsProps, State> = (props, surface) => {
       surface.setState({ over, at: Date.now(), levels })
     }
     if (event.type === 'down' && event.button === 'left') {
-      if (hit) surface.post({ type: 'chip', id: props.id, kind: hit.kind } satisfies ChipsMessage)
+      if (hit) postClick(surface, { type: 'chip', id: props.id, kind: hit.kind } satisfies ChipsMessage)
       return
     }
     if (over === (under.get(surface) ?? null)) return

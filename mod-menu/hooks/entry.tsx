@@ -62,9 +62,36 @@ export const isTipMessage = (data: unknown): data is TipMessage => (data as TipM
 // The band's tip row text for a tip message: "Label: what it does", or '' once the pointer left.
 export const tipText = (message: TipMessage | null | undefined) => (message?.id && message.label ? `${message.label}: ${message.text ?? ''}` : '')
 
+type Poster = { post: (data: any) => void; every: (ms: number, fn: () => void) => () => void }
+
+// A frame delivers only its last post, so a hover that follows a click waits this long instead of replacing it.
+export const CLICK_HOLD_MS = 500
+const clicks = new WeakMap<object, { at: number; hover?: unknown; stop?: () => void }>()
+
+// Every click goes through this, and every tip or hover through postHover.
+export const postClick = (surface: Poster, data: unknown) => {
+  clicks.get(surface)?.stop?.()
+  clicks.set(surface, { at: Date.now() })
+  surface.post(data)
+}
+
+export const postHover = (surface: Poster, data: unknown) => {
+  const click = clicks.get(surface)
+  if (!click || (!click.stop && Date.now() - click.at >= CLICK_HOLD_MS)) {
+    surface.post(data)
+    return
+  }
+  click.hover = data
+  click.stop ??= surface.every(CLICK_HOLD_MS, () => {
+    click.stop?.()
+    clicks.delete(surface)
+    surface.post(click.hover)
+  })
+}
+
 // A control calls this from onPointer, with its tip on enter and null on leave; never also `menu-hover`, one post per frame lands.
-export const postTip = (surface: { post: (data: any) => void }, id: string, tip: Tip | null) => {
-  surface.post((tip ? { type: 'tip', id, glyph: tip.glyph, label: tip.label, text: tip.text } : { type: 'tip', id: null }) satisfies TipMessage)
+export const postTip = (surface: Poster, id: string, tip: Tip | null) => {
+  postHover(surface, (tip ? { type: 'tip', id, glyph: tip.glyph, label: tip.label, text: tip.text } : { type: 'tip', id: null }) satisfies TipMessage)
 }
 
 // menu-hover tells the owning mod the pointer arrived or left, so it can show its tip under the row.
@@ -148,7 +175,7 @@ const startTick = (surface: ClientSurface<State>) => {
       if (!now?.still) startFade(surface)
       const id = now?.id ?? ''
       if (now?.tip) postTip(surface, id, null)
-      else surface.post({ type: 'menu-hover', id, isOver: false } satisfies EntryMessage)
+      else postHover(surface, { type: 'menu-hover', id, isOver: false } satisfies EntryMessage)
     } else if (!state.isOver) {
       stop()
       ticks.delete(surface)
@@ -192,14 +219,14 @@ const Entry: ClientModule<EntryProps, State> = (props, surface) => {
     const over = event.type !== 'leave'
     if (over !== hovered) {
       if (props.tip) postTip(surface, props.id, over ? props.tip : null)
-      else surface.post({ type: 'menu-hover', id: props.id, isOver: over } satisfies EntryMessage)
+      else postHover(surface, { type: 'menu-hover', id: props.id, isOver: over } satisfies EntryMessage)
     }
     const isClick = event.type === 'down' && event.button === 'left'
     const base = surface.state ?? { phase: 0, isOver: false, at: 0 }
     const level = over === base.isOver ? base.level : over ? HOVER_STEPS : props.still ? 0 : base.level
     if (!over && !props.still) startFade(surface)
     surface.setState({ ...base, isOver: over, at: Date.now(), level, pressed: isClick ? { props: JSON.stringify(props), at: Date.now() } : base.pressed })
-    if (isClick) surface.post({ type: 'menu-entry', id: props.id } satisfies EntryMessage)
+    if (isClick) postClick(surface, { type: 'menu-entry', id: props.id } satisfies EntryMessage)
   })
 
   const text = entryText(props)

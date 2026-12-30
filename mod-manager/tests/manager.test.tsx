@@ -2,6 +2,7 @@
 // Tests mod discovery, feature listing and enabling or disabling mods in settings.
 import { expect, mock, test } from 'claude-code/testing'
 
+import { CLICK_HOLD_MS } from '../hooks/entry'
 import { discover, featuresOf, setEnabled, type Io } from '../hooks/registry'
 import { cardFill } from '../hooks/look'
 import { MARK, THEME } from '../hooks/theme'
@@ -14,7 +15,7 @@ const SETTINGS = {
 }
 
 // The host's Mounted type lacks pointer and post.
-const withPointer = <T,>(m: T) => m as T & { pointer(e: object): Promise<unknown>; post(message: object, target: object): Promise<unknown> }
+const withPointer = <T,>(m: T) => m as T & { pointer(e: object): Promise<unknown>; advance(ms: number): Promise<unknown>; post(message: object, target: object): Promise<unknown> }
 
 // The kit's types declare no timer globals, yet the runtime has them.
 declare const setTimeout: (handler: (value: unknown) => void, ms: number) => unknown
@@ -422,6 +423,8 @@ test('pane lists mods on the terminal and a toggle press plans the change', asyn
   // The last toggle left the pointer on alpha's row, so its card shows; leaving the list hides it, hovering again shows it.
   expect(await ui.find({ type: 'Text', text: /alpha does a thing/ })).toBeDefined()
   await ui.pointer({ in: 'list-dir', type: 'leave', x: 0, y: 0 })
+  // A tip posted right after a click waits for the click to be delivered.
+  await ui.advance(CLICK_HOLD_MS)
   expect(await ui.find({ key: 'hover-card' })).toBeUndefined()
   // The card keeps its place above the list with a hint, so the list never jumps.
   expect(await ui.find({ type: 'Text', text: 'Point at a mod to read what it does' })).toBeDefined()
