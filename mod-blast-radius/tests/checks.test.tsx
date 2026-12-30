@@ -15,7 +15,7 @@ declare const setTimeout: (run: (value?: unknown) => void, ms: number) => unknow
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
 type Verdicts = Record<string, 'allow' | 'ask' | 'deny'>
-type World = { beneath?: Record<string, unknown>; verdicts?: Verdicts; surfaces?: string[]; answer?: 'allow' | 'deny' | 'none'; callDenies?: boolean }
+type World = { beneath?: Record<string, unknown>; verdicts?: Verdicts; surfaces?: string[]; answer?: 'allow' | 'deny' | 'none'; callDenies?: boolean; saved?: Check[] }
 
 // The engine beneath the mod: a verdict per tool, a person who answers asks, and a record of what the mod kept.
 function world(on: (event: string, handler: (...args: any[]) => unknown) => void, setup: World = {}) {
@@ -43,6 +43,11 @@ function world(on: (event: string, handler: (...args: any[]) => unknown) => void
   on('state.set', (_$: unknown, e: { key: string; value: unknown }) => {
     if (e.key === 'checks') seen.stored = e.value as Check[]
     return { value: { isSet: true, version: 1 } }
+  })
+  // `saved` is the mod's own list in $.state, as a reload finds it.
+  on('state.get', async (_$: unknown, e: { plugin?: string; key?: string }) => {
+    await sleep(1)
+    return { value: { value: e.plugin === PLUGIN && e.key === 'checks' ? setup.saved : undefined } }
   })
   on('tool.check', (_$: unknown, e: { tool: string }) => ({ decision: setup.verdicts?.[e.tool] ?? 'allow', ...setup.beneath }))
   on('tool.call', () => {
@@ -239,6 +244,29 @@ test('checks keep: a /clear starts the list again', async ($, on) => {
   expect((await kept(seen)).map(each => each.id)).toEqual(['r2'])
 })
 
+const SAVED: Check[] = [
+  { id: 'old1', tool: 'Read', family: 'file', summary: 'Read a.ts', verdict: 'allowed', isAgent: false, at: 1 },
+  { id: 'old2', tool: 'Write', family: 'file', summary: 'Write b.ts', verdict: 'denied', isAgent: false, at: 2 },
+]
+
+test('checks keep: after a reload a new check joins the saved ones', async ($, on) => {
+  const seen = world(on, { saved: SAVED })
+  await check($, 'Read', { file_path: 'c.ts' }, 'r1')
+  expect((await kept(seen)).map(each => each.id)).toEqual(['old1', 'old2', 'r1'])
+})
+
+test('checks keep: two checks at once right after a reload lose none of the saved ones', async ($, on) => {
+  const seen = world(on, { saved: SAVED })
+  await Promise.all([check($, 'Read', { file_path: 'c.ts' }, 'r1'), check($, 'Read', { file_path: 'd.ts' }, 'r2')])
+  expect((await kept(seen)).map(each => each.id).sort()).toEqual(['old1', 'old2', 'r1', 'r2'])
+})
+
+test('checks card: a card drawn right after a reload counts the saved checks', async ($, on) => {
+  await heldCard($, on, 120, async band => {
+    expect((await countOf(band))!.children).toEqual(['this session: 2 checks, 1 denied'])
+  }, async () => undefined, SAVED)
+})
+
 // Fifteen checks, one denied: the card's count.
 async function seedFifteen($: any) {
   for (let at = 0; at < 14; at++) await check($, 'Read', { file_path: `f${at}` }, `r${at}`)
@@ -247,8 +275,8 @@ async function seedFifteen($: any) {
 
 const countOf = async (band: any) => (await byKey(band, 'hold-count-box'))[0]?.children?.[0] as Node | undefined
 
-const heldCard = async ($: any, on: any, columns: number, check: (band: any) => Promise<void>, seed: (($: any) => Promise<void>) = seedFifteen) => {
-  const seen = world(on, { verdicts: { Write: 'deny' } })
+const heldCard = async ($: any, on: any, columns: number, check: (band: any) => Promise<void>, seed: (($: any) => Promise<void>) = seedFifteen, saved?: Check[]) => {
+  const seen = world(on, { verdicts: { Write: 'deny' }, saved })
   await seed($)
   const call = $.tool.call({ tool: 'Bash', command: 'make deploy TARGET=prod' })
   const band = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...bandOf(columns) })

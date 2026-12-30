@@ -21,8 +21,9 @@ const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 const asGiven = (path: string) => path.replace(/\\/g, '/').replace(/^.*?(?=[A-Za-z]:\/)/, '')
 
 // Everything the engine would answer; `labels` is mod-menu's pill-label mode.
-function world(on: (event: string, handler: (...args: any[]) => unknown) => void, labels?: string, verdict = 'allow', host = false) {
-  const seen = { ran: 0, argv: [] as string[], sent: [] as string[], isOsLost: false, isWaitLost: false }
+function world(on: (event: string, handler: (...args: any[]) => unknown) => void, labels?: string, verdict = 'allow', host = false, waiting?: unknown) {
+  // `waiting` is the mod's own list in $.state, as a reload finds it.
+  const seen = { ran: 0, argv: [] as string[], sent: [] as string[], isOsLost: false, isWaitLost: false, waiting }
   const clock = mock.clock(on as never)
   on('prompt.submit', (_$: unknown, e: { text: string }) => {
     seen.sent.push(e.text)
@@ -58,8 +59,11 @@ function world(on: (event: string, handler: (...args: any[]) => unknown) => void
   on('ui.panes', () => ({ value: [] }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('ui.close', () => ({ value: {} }))
-  on('state.set', () => ({ value: { isSet: true, version: 1 } }))
-  on('state.get', (_$: unknown, e: { plugin?: string; key?: string }) => ({ value: { value: e.plugin !== 'mod-menu' ? undefined : e.key === 'labels' ? labels : e.key === 'host' ? host : undefined } }))
+  on('state.set', (_$: unknown, e: { plugin?: string; key?: string; value?: unknown }) => {
+    if (e.plugin === PLUGIN && e.key === 'waiting') seen.waiting = e.value
+    return { value: { isSet: true, version: 1 } }
+  })
+  on('state.get', (_$: unknown, e: { plugin?: string; key?: string }) => ({ value: { value: e.plugin === PLUGIN && e.key === 'waiting' ? seen.waiting : e.plugin !== 'mod-menu' ? undefined : e.key === 'labels' ? labels : e.key === 'host' ? host : undefined } }))
   on('config.list', () => ({ value: [] }))
   on('session.end', (_$: unknown, e: { sessionId: string }) => ({ sessionId: e.sessionId }))
   on('turn.start', (_$: unknown, e: { turnId: string }) => ({ turnId: e.turnId }))
@@ -806,6 +810,76 @@ test('countdown: redraws once a minute, then once a second in the last minute, a
   await clock.advance(MINUTE)
   await call
 })
+
+// ---- a reload: the module starts empty and reads the list back from $.state ----
+
+// One entry exactly as the mod saves it: the first test below checks that the shape still matches.
+const KEPT = {
+  held: {
+    command: COMMAND,
+    risk: { kind: 'rm', label: 'rm', reason: 'Recursive deletion (rm -r/rm -rf)', targets: ['build'], args: [], dir: null },
+    report: { summary: '2 files', groups: [], note: '' },
+    plain: { verb: 'Delete 2 files', run: 'Delete 2 files', does: 'Removes the folder.', undo: 'No undo.' },
+    decision: 'idle',
+  },
+  answer: null as { decision: 'run' | 'cancel' } | null,
+}
+
+test('a command that falls to the chip is saved with its card, its answer too, and leaves the list once used', IDLE, async ($, on) => {
+  const { seen, clock } = world(on)
+  await timeOut($, clock, seen)
+  const saved = () => seen.waiting as (typeof KEPT)[]
+  expect(saved()).toHaveLength(1)
+  expect(saved()[0]!.answer).toBeNull()
+  for (const part of ['risk', 'report', 'plain'] as const) expect(Object.keys(saved()[0]!.held[part])).toEqual(expect.arrayContaining(Object.keys(KEPT.held[part])))
+
+  const band = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
+  await click(band, 'blast-wait')
+  await click(band, 'blast-run')
+  expect(saved()[0]!.answer).toEqual({ decision: 'run' })
+
+  await $.tool.call({ tool: 'Bash', command: COMMAND })
+  expect(seen.ran).toBe(1)
+  expect(saved()).toEqual([])
+  await band.unmount()
+})
+
+test('after a reload the chip still lists the command, and Run there lets the next call pass', IDLE, async ($, on) => {
+  const { seen } = world(on, undefined, 'allow', false, [KEPT])
+  const band = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
+  await click(band, 'blast-wait')
+  expect(await labelOf(band, 'blast-run')).toBe(' Delete 2 files ')
+  await click(band, 'blast-run')
+  await $.tool.call({ tool: 'Bash', command: COMMAND })
+  expect(seen.ran).toBe(1)
+  await band.unmount()
+})
+
+test('an answer given before the reload applies to the very first call after it, once', IDLE, async ($, on) => {
+  const { seen } = world(on, undefined, 'allow', false, [{ ...KEPT, answer: { decision: 'run' } }])
+  await $.tool.call({ tool: 'Bash', command: COMMAND })
+  expect(seen.ran).toBe(1)
+  expect(seen.argv).toEqual([])
+  expect(seen.waiting).toEqual([])
+})
+
+test('a saved entry with no card to draw is dropped, and never counts as an answer', IDLE, async ($, on) => {
+  const { seen, clock } = world(on, undefined, 'allow', false, [{ held: { command: COMMAND }, answer: { decision: 'run' } }, 'junk', null])
+  const band = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
+  expect(await band.find({ key: 'blast-wait' })).toBeUndefined()
+  await timeOut($, clock, seen)
+  expect(seen.ran).toBe(0)
+  await band.unmount()
+})
+
+for (const [reason, left] of [['clear', 0], ['unload', 1]] as const) {
+  test(`session.end with ${reason} leaves ${left} saved`, IDLE, async ($, on) => {
+    const { seen, clock } = world(on)
+    await timeOut($, clock, seen)
+    await $.session.end({ reason, sessionId: 's1', resume: {} } as never)
+    expect(seen.waiting).toHaveLength(left)
+  })
+}
 
 test('the chip goes when the session ends', IDLE, async ($, on) => {
   const { seen, clock } = world(on)

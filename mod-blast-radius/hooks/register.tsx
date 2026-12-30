@@ -48,6 +48,32 @@ type Waiting = { held: Held; answer: { decision: 'run' | 'cancel'; reason?: stri
 const waiting = new Map<string, Waiting>()
 // Trailing whitespace is dropped from the key: a command retried from the nudge's code block loses its final newline.
 const keyOf = (command: string) => command.trimEnd()
+// One read shared by every caller: a call that did not wait for it could miss an answer already given.
+let waitingLoad: Promise<void> | null = null
+
+const isWaiting = (each: any): each is Waiting =>
+  typeof each?.held?.command === 'string' && Boolean(each.held.risk && each.held.report && each.held.plain) && (each.answer === null || each.answer?.decision === 'run' || each.answer?.decision === 'cancel')
+
+// $.state keeps the list across a reload, which clears the map.
+function loadWaiting($: EngineInterface) {
+  waitingLoad ??= (async () => {
+    try {
+      const kept: unknown = (await $.state.get({ plugin: 'mod-blast-radius', key: 'waiting' }))?.value
+      for (const each of Array.isArray(kept) ? kept.filter(isWaiting) : []) if (!waiting.has(keyOf(each.held.command))) waiting.set(keyOf(each.held.command), each)
+    } catch {
+      // Nothing kept: no command is waiting.
+    }
+  })()
+  return waitingLoad
+}
+
+async function keepWaiting($: EngineInterface) {
+  try {
+    await $.state.set({ plugin: 'mod-blast-radius', key: 'waiting' }, JSON.parse(JSON.stringify([...waiting.values()])))
+  } catch {
+    // The chip still works from the map; only a reload would lose it.
+  }
+}
 const WAIT_CHIP = 'blast-wait'
 
 // The AFK pass ends at afkUntil (Infinity: never, 0: off); afkRan holds what ran with no card during it.
@@ -535,17 +561,19 @@ type Elements = { Box: (props: any) => RenderElement; Client: (props: any) => Re
 
 // The session's permission checks, newest last; the module copy is the one every hook reads and writes, and $.state keeps it across a reload.
 let checks: Check[] = []
-let isChecksLoaded = false
+// One read shared by every caller: a check noted before it ends would replace the kept list.
+let checksLoad: Promise<void> | null = null
 
-async function loadChecks($: EngineInterface) {
-  if (isChecksLoaded) return
-  isChecksLoaded = true
-  try {
-    const kept = await $.state.get({ plugin: 'mod-blast-radius', key: 'checks' })
-    if (Array.isArray(kept) && checks.length === 0) checks = kept as Check[]
-  } catch {
-    // Nothing kept yet: the list starts empty.
-  }
+function loadChecks($: EngineInterface) {
+  checksLoad ??= (async () => {
+    try {
+      const kept: unknown = (await $.state.get({ plugin: 'mod-blast-radius', key: 'checks' }))?.value
+      if (Array.isArray(kept) && checks.length === 0) checks = kept as Check[]
+    } catch {
+      // Nothing kept yet: the list starts empty.
+    }
+  })()
+  return checksLoad
 }
 
 const savedChecks = paced()
@@ -869,6 +897,7 @@ async function keepStored($: EngineInterface) {
   if (!card?.isStored || card.decision === null) return
   const entry = waiting.get(keyOf(card.command))
   if (entry) entry.answer = { decision: card.decision === 'run' ? 'run' : 'cancel', ...(card.reason ? { reason: card.reason } : {}) }
+  await keepWaiting($)
   // It carries the full command because the stored answer matches only that exact text.
   if (entry && card.decision === 'run') tell($, fill(text.waiting.nudge, { command: card.command.trimEnd() }))
   held = null
@@ -1003,11 +1032,13 @@ async function holdRisky($: EngineInterface, next:{ signal: AbortSignal }, risk:
   }
   if (mine.decision === 'idle') {
     waiting.set(keyOf(command), { held: mine, answer: null })
+    await keepWaiting($)
     return { deny: idleDeny }
   }
   // The card broke, not the command: the chip keeps it. Without a report the card could not be drawn again.
   if (mine.decision === 'error' && mine.report) {
     waiting.set(keyOf(command), { held: mine, answer: null })
+    await keepWaiting($)
     return { deny: fill(text.deny.broken, { error: failure }) }
   }
   const why = mine.decision === 'cancel' && mine.reason ? fill(text.refusal.cancelWhy, { said: mine.reason }) : refusal(mine.decision)
@@ -1024,9 +1055,12 @@ async function useStored($: EngineInterface, next: { signal: AbortSignal }, comm
       return { deny: fill(text.deny.held, { why: refusal('error') }) }
     }
   }
+  await loadWaiting($)
   const entry = waiting.get(keyOf(command))
   if (!entry) return null
   waiting.delete(keyOf(command))
+  // Saved before the command runs, so a reload cannot bring a used answer back.
+  await keepWaiting($)
   $.ui.invalidate('ui.render')
   if (!entry.answer) return null
   if (entry.answer.decision === 'run') {
@@ -1040,6 +1074,7 @@ async function useStored($: EngineInterface, next: { signal: AbortSignal }, comm
 // Reopens the oldest waiting command's card; its Cancel, Details and Run work as on a live hold, and the answer is kept for Claude's next identical call.
 async function reopenWaiting($: EngineInterface) {
   const now = await $.clock.now()
+  await loadWaiting($)
   const entry = [...waiting.values()].find(each => !each.answer)
   if (!entry) {
     if (waiting.size > 0) toast($, quietNote([...waiting.values()]))
@@ -1167,6 +1202,7 @@ async function passAway($: EngineInterface, next: { signal: AbortSignal }, risk:
   try {
     const report = await measure(ioOf($), floor)
     waiting.set(keyOf(command), { held: { command, risk: floor, report, plain: plainFor(floor, report), decision: 'idle' }, answer: null })
+    await keepWaiting($)
   } catch {
     // With no report the card could not draw, so the command is only refused.
   }
@@ -1295,7 +1331,7 @@ export const register: Register = (on, options) => {
   })
 
   checks = []
-  isChecksLoaded = false
+  checksLoad = null
   isEnabled = options.enabled !== false
   isExplaining = options.explain === true
   idleMs = idleOf(options.idle)
@@ -1304,6 +1340,7 @@ export const register: Register = (on, options) => {
   isAlwaysCard = options.alwaysCard === true
   binScript = null
   waiting.clear()
+  waitingLoad = null
   iconMode = (options.icons as IconMode | undefined) ?? 'auto'
   // A forced mode needs no detection; auto loads the saved answer, then checks the terminal font beside the hooks.
   look = lookFor(iconMode === 'nerd')
@@ -1355,6 +1392,9 @@ export const register: Register = (on, options) => {
     }
     await savedChecks.flush(() => saveChecks($))
     waiting.clear()
+    waitingLoad = Promise.resolve()
+    // Unload is this mod alone going off: the session goes on, and its list with it.
+    if (e.reason !== 'unload') await keepWaiting($)
     toTell = []
     if (held?.isStored) held = null
     $.ui.invalidate('ui.render')
@@ -1595,7 +1635,9 @@ export const register: Register = (on, options) => {
     // @ts-expect-error The host's types omit Client from a Pane's elements, yet a Pane draws it.
     const { Box, Button, Client, Input, Text } = $.ui.resolve(e)
     // The waiting chip ends the pill row; with labels off, or a row too narrow for the words, it shows the icon and the count only.
-    const chips = [...waiting.values()]
+    await loadWaiting($)
+    await loadChecks($)
+    const chips =[...waiting.values()]
     await loadAfk($)
     const now = await $.clock.now()
     // The AFK pill shows whenever holds are on, so the pass is one hover away.
