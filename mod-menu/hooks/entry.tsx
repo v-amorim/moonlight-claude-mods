@@ -39,7 +39,8 @@ export type EntryProps = {
 
 const entryText = (props: EntryProps) => {
   const pad = props.tight ? (props.isOpen && !props.nerd ? ' ' : '') : ' '
-  return `${pad}${props.compact && props.lead ? '' : props.label}${props.tight && props.badge ? ' ' : pad}`
+  const end = props.tight && props.badge ? ' ' : pad
+  return props.compact && props.lead ? end : `${pad}${props.label}${end}`
 }
 
 // The cells an entry takes; subpills add their two caps, or their two padding spaces in safe mode.

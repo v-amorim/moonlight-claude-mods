@@ -115,4 +115,6 @@ test('an entry drawn compact shows its lead alone, and its cells count the label
   const props = { id: 'x', label: ' Skills', isOpen: false, bg: '#000000', lead: 'S', tight: true, nerd: true }
   expect(entryCells({ ...props, compact: true })).toBe(1)
   expect(entryCells({ ...props, compact: false })).toBe(8)
+  // With padding, one space on each side of the lead, not a second one where the label was.
+  expect(entryCells({ ...props, tight: false, compact: true })).toBe(3)
 })
