@@ -760,6 +760,21 @@ test('the file Claude is on shimmers: its name draws a letter at a time, in a ba
   await ui.unmount()
 })
 
+test('a burst of reads saves the log at once and once more a second later, with every file', async ($, on) => {
+  const seen: { clock?: { advance: (ms: number) => Promise<unknown> } } = {}
+  stubs(on, [], undefined, [], seen as never)
+  const saved: number[] = []
+  on('state.set', (_$, e) => {
+    if (e.key === 'log') saved.push((e.value as { files: unknown[] }).files.length)
+    return { value: { isSet: true, version: 1 } } as never
+  })
+  for (const name of ['a', 'b', 'c', 'd']) await $.tool.call({ tool: 'Read', file_path: `/w/${name}.ts` } as never)
+  expect(saved).toEqual([1])
+  await seen.clock!.advance(1000)
+  // The transcript load, deferred on the same clock, saves too.
+  expect(saved.slice(1)).toEqual([4, 4])
+})
+
 test('animations off: the file Claude is on draws whole, without the shimmer', { options: { animations: false } }, async ($, on) => {
   stubs(on)
   await $.turn.start({ turnId: 't1' } as never)

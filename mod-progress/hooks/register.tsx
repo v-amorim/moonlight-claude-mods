@@ -8,6 +8,7 @@ import { cardFill, detectNerd, FOOTER_ROWS, lookFor, paneFooter, section, withMa
 import { foldTip, layoutLoops, type LoopsMessage, type LoopsProps } from './loops'
 import { badgeOf, labelsOf, menuEntry, PILL, pill, pillRow, splitRow, tabRow, tipLine } from './pills'
 import { addBg, appendTail, applyCall, applyStep, applyTask, bandSummary, bgIdOf, bgOutputOf, bgStartOf, buildRows, emptySnap, endBg, endOfStatus, finishAgent, findBg, firstLine, gatesStemIn, cardWidth, HELD_LINES, hasRunningBg, isGatesPath, MAIN_GATES, mergeStamps, outputRoom, pageOf, parseGates, resyncBg, settle, stemOf, TAIL_LINES, waitingCount, wipeBg, type AgentLite, type BgTask, type Gate, type Row, type Snap, type Tail, type Usage, type UsageLite } from './progress'
+import { PACE_MS, paced } from './pace'
 import { relayedTo } from './relay'
 import { stopLine, stopOf } from './stop'
 import { openSetting, settingChoice, settingsBody } from './settings'
@@ -158,6 +159,13 @@ async function saveSnap($: EngineInterface) {
   } catch {
     // The figures still draw from memory.
   }
+}
+
+const figures = paced()
+
+async function saveFigures($: EngineInterface) {
+  await saveSnap($)
+  $.ui.invalidate('ui.render')
 }
 
 const SNAP_KEEP_MS = 7 * 24 * 60 * 60 * 1000
@@ -592,6 +600,7 @@ export const register: Register = (on, options) => {
   on('session.end', async ($, e, next) => {
     // What the ended session's file still holds is delivered before the session id changes under it.
     await endBridge($, e.sessionId)
+    await figures.flush(() => saveFigures($))
     sessionCheckedAt = 0
     // Only this mod was turned off: the session and its shells go on.
     if (e.reason === 'unload') return next(e)
@@ -705,8 +714,7 @@ export const register: Register = (on, options) => {
     try {
       const current = await loadSnap($)
       applyStep(current, e.agentId, e.model, e.effort, (result as { usage?: Usage | null }).usage)
-      await saveSnap($)
-      $.ui.invalidate('ui.render')
+      await figures.call(() => saveFigures($), then => $.clock.after(PACE_MS, then))
     } catch {
       // The figures stay as they were.
     }
@@ -739,8 +747,7 @@ export const register: Register = (on, options) => {
     try {
       const current = await loadSnap($)
       applyCall(current, e.agentId, String(e.tool), { ...e })
-      await saveSnap($)
-      $.ui.invalidate('ui.render')
+      await figures.call(() => saveFigures($), then => $.clock.after(PACE_MS, then))
     } catch {
       // The figures stay as they were.
     }

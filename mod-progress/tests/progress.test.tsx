@@ -429,6 +429,20 @@ test('a spawn, a step and a task call update the figures the pane reads', async 
   expect(saved.tasks).toEqual([{ id: '1', subject: 'step A', status: 'pending' }])
 })
 
+test('a burst of agent calls saves the figures at once and once more a second later, with the last step', async ($, on) => {
+  const { store, clock } = stubEngine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+  await $.session.start({ cwd: '/w' } as never)
+  const call = (pattern: string) => $.tool.call({ tool: 'Grep', pattern, agentId: AGENT.id } as never)
+  const saved = () => store.get('snap:sid-1') as Snap
+  await call('first')
+  const first = saved()
+  for (const pattern of ['b', 'c', 'last']) await call(pattern)
+  expect(saved()).toBe(first)
+  await clock.advance(1000)
+  expect(saved().agents[AGENT.id]?.step).toBe('Searching for last')
+})
+
 test('each session keeps its figures under its own key, and a session no one touched for 7 days is deleted at start, at most once a day', async ($, on) => {
   const day = 24 * 60 * 60 * 1000
   const now = 14 * 60 * 1000 + 40 * day

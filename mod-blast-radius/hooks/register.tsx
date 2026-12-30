@@ -5,6 +5,7 @@ import type { ConfigValue, EngineInterface, Register, RenderElement, SessionMess
 import { cardFill, cardGap, detectNerd, FOOTER_ROWS, lookFor, paneFooter, section, titleEdge, type IconMode, type Look, withMark } from './look'
 import { entryCells, isTipMessage, tipText, type EntryMessage, type EntryProps, type Tip, type TipMessage } from './entry'
 import { hiddenReadouts, labelsOf, pill, pillRow, splitRow, tabRow, tipLine, type LabelsMode } from './pills'
+import { PACE_MS, paced } from './pace'
 import { relayedTo } from './relay'
 import { TOAST_MS, ToastList, toastCards } from './toasts'
 import { ACTION_EXTRA, ACTION_GAP, actionLabels, canOpenDoes, cardRows, HOTKEY, plainFor, segmentsOf, stepsView, whyOf, type Plain } from './explain'
@@ -547,10 +548,16 @@ async function loadChecks($: EngineInterface) {
   }
 }
 
+const savedChecks = paced()
+
+async function saveChecks($: EngineInterface) {
+  if (held) $.ui.invalidate('ui.render')
+  await $.state.set({ plugin: 'mod-blast-radius', key: 'checks' }, JSON.parse(JSON.stringify(checks)))
+}
+
 function keepChecks($: EngineInterface, next: Check[]) {
   checks = next
-  void Promise.resolve($.state.set({ plugin: 'mod-blast-radius', key: 'checks' }, JSON.parse(JSON.stringify(checks)))).catch(() => undefined)
-  if (held) $.ui.invalidate('ui.render')
+  void savedChecks.call(() => saveChecks($), then => $.clock.after(PACE_MS, then))
 }
 
 type Seen = { tool: string; input?: unknown; tool_use_id?: string; agentId?: string }
@@ -1339,6 +1346,7 @@ export const register: Register = (on, options) => {
       keepChecks($, [])
       isAfkCleared = true
     }
+    await savedChecks.flush(() => saveChecks($))
     waiting.clear()
     toTell = []
     if (held?.isStored) held = null

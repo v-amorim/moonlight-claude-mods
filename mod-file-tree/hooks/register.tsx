@@ -9,6 +9,7 @@ import { isTipMessage, mix, type EntryMessage, type EntryProps, type Tip } from 
 import { labelsOf, menuEntry, pill, pillRow, splitRow, tabRow, tipLine } from './pills'
 import { TOAST_MS, ToastList, toastCards } from './toasts'
 import { choiceBar as sharedChoiceBar, openSetting, settingChoice, settingsBody, type Action, type Previews, type Range } from './settings'
+import { PACE_MS, paced } from './pace'
 import { relayedTo } from './relay'
 import text from './text'
 import { fill, MARK, THEME } from './theme'
@@ -47,6 +48,7 @@ const isOpen = async ($: EngineInterface, id: string) => (await $.ui.panes()).so
 let logSession = ''
 
 function startLog(session: string, path = '') {
+  savedLog.drop()
   logSession = session
   transcript = path
   log = undefined
@@ -127,14 +129,20 @@ async function apply($: EngineInterface, change: (current: Log) => Log) {
   await hydrate($)
   log = change(log ?? emptyLog())
   if (loading || loadFailed) changes.push(change)
-  await save($)
+  await savedLog.call(() => save($), then => $.clock.after(PACE_MS, then))
 }
+
+// The session the state names; a write of the same id would only wake every mod's state hook.
+let savedSession = ''
 
 async function save($: EngineInterface) {
   await $.state.set({ plugin: 'mod-file-tree', key: 'log' }, log ?? emptyLog())
-  await $.state.set({ plugin: 'mod-file-tree', key: 'session' }, logSession)
+  if (savedSession !== logSession) await $.state.set({ plugin: 'mod-file-tree', key: 'session' }, logSession)
+  savedSession = logSession
   $.ui.invalidate('ui.render')
 }
+
+const savedLog = paced()
 
 async function configDir($: EngineInterface) {
   const set = ((await $.env.get('CLAUDE_CONFIG_DIR')) ?? '').replace(/\\/g, '/').replace(/\/+$/, '')
@@ -229,6 +237,7 @@ async function sessionStarted($: EngineInterface, record: BridgeRecord) {
       await $.store.set(`transcript:${session}`, { path, at: await $.clock.now() })
       // The state may hold another session's log, which this one must not reuse.
       await $.state.set({ plugin: 'mod-file-tree', key: 'session' }, '')
+      savedSession = ''
       await hydrate($)
     }
   } catch {
@@ -810,6 +819,7 @@ export const register: Register = (on, options) => {
       if (!e.agentId) {
         if (replayTurn === null) index = 0
         await apply($, current => ({ ...current, working: false }))
+        await savedLog.flush(() => save($))
       }
     } catch {
       // The tree stays as it was.
@@ -821,6 +831,7 @@ export const register: Register = (on, options) => {
   // A /resume or /clear ends this session; the next hook asks for the id at once.
   on('session.end', async ($, e, next) => {
     sessionCheckedAt = 0
+    await savedLog.flush(() => save($))
     await endBridge($, e.sessionId)
 
     return next(e)

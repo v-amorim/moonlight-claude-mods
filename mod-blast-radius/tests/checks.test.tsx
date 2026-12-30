@@ -2,6 +2,7 @@
 // Tests the session's permission checks: watching, settling, masking, keeping, the hold card's count and the Details strip.
 import { expect, mock, test } from 'claude-code/testing'
 import { isRefusal, mask, summarize, tally, trim, type Check } from '../hooks/checks'
+import { PACE_MS, paced } from '../hooks/pace'
 import { THEME } from '../hooks/theme'
 
 const PLUGIN = 'mod-blast-radius'
@@ -18,8 +19,7 @@ type World = { beneath?: Record<string, unknown>; verdicts?: Verdicts; surfaces?
 
 // The engine beneath the mod: a verdict per tool, a person who answers asks, and a record of what the mod kept.
 function world(on: (event: string, handler: (...args: any[]) => unknown) => void, setup: World = {}) {
-  const seen = { ran: 0, stored: [] as Check[] }
-  mock.clock(on as never)
+  const seen = { ran: 0, stored: [] as Check[], clock: mock.clock(on as never) }
   on('session.end', (_$: unknown, e: { sessionId: string }) => ({ sessionId: e.sessionId }) as never)
   on('session.cwd', () => ({ value: 'C:/w' }))
   on('session.surfaces', () => ({ value: setup.surfaces ?? ['terminal'] }))
@@ -61,8 +61,9 @@ function world(on: (event: string, handler: (...args: any[]) => unknown) => void
   return seen
 }
 
-const kept = async (seen: { stored: Check[] }) => {
+const kept = async (seen: { stored: Check[]; clock: { advance: (ms: number) => Promise<void> } }) => {
   await sleep(10)
+  await seen.clock.advance(PACE_MS)
   return seen.stored
 }
 
@@ -204,6 +205,28 @@ test('checks keep: trim keeps order, drops only what it must, and an all-waiting
   const make = (id: string, verdict: Check['verdict']): Check => ({ id, tool: 'Read', family: 'file', summary: 'Read', verdict, isAgent: false, at: 0 })
   expect(trim([make('a', 'allowed'), make('b', 'waiting'), make('c', 'denied'), make('d', 'asked')], 2).map(each => each.id)).toEqual(['b', 'd'])
   expect(trim([make('a', 'waiting'), make('b', 'waiting'), make('c', 'waiting')], 2).length).toBe(3)
+})
+
+test('a burst saves at once and once more at its end; a flush saves early and a drop never saves', async () => {
+  const pace = paced()
+  const due: (() => unknown)[] = []
+  let runs = 0
+  const run = async () => {
+    runs += 1
+  }
+  const call = () => pace.call(run, then => due.push(then))
+  for (let at = 0; at < 5; at++) await call()
+  expect([runs, due.length]).toEqual([1, 1])
+  await due[0]!()
+  expect(runs).toBe(2)
+  await call()
+  await pace.flush(run)
+  await due[1]!()
+  expect(runs).toBe(3)
+  await call()
+  pace.drop()
+  await due[2]!()
+  expect(runs).toBe(3)
 })
 
 test('checks keep: a /clear starts the list again', async ($, on) => {
