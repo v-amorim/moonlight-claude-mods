@@ -349,16 +349,17 @@ export class TurnLog {
     return this.calls.get(toolUseId)
   }
 
-  // A background agent's rows draw in the main view too, sometimes before its call names the agent, so a claim already made is undone.
+  // A background agent's rows draw in the main view too, sometimes before its call names the agent, so a claim already made is undone; true when there was one.
   dropForeign(toolUseId: string) {
     this.foreign.add(toolUseId)
     const call = this.calls.get(toolUseId)
     const turn = this.byId.get(toolUseId)
-    if (!call || !turn) return
+    if (!call || !turn) return false
     turn.tools = turn.tools.filter(item => item !== call)
     turn.ids.delete(toolUseId)
     this.byId.delete(toolUseId)
     this.calls.delete(toolUseId)
+    return true
   }
 
   // Counts only the live branch (the parent chain from the last row), so /rewind's abandoned prompts drop out.

@@ -51,6 +51,8 @@ type World = {
   // Waiter programs that are not installed, by name: running one fails.
   missing?: string[]
   failsOnce?: string[]
+  // How long the waiter program runs, as on a loaded machine.
+  pauseMs?: number
   rules?: { text: string; mtimeMs: number }
   noCwd?: boolean
   // The session folder, in place of C:/w.
@@ -158,7 +160,7 @@ function world(on: (event: string, handler: (...args: any[]) => unknown) => void
     const typed = e.argv.join(' ').replace(GIT_SAFETY, '').replace('git  ', 'git ')
     const out = e.argv[0] === 'git' ? setup.git?.[typed] : undefined
     if (e.argv[0] === 'git') return { value: out === undefined ? { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository' } : { exitCode: 0, stdout: out, stderr: '' } }
-    await sleep(5)
+    await sleep(setup.pauseMs ?? 5)
     return { value: { exitCode: 0, stdout: '', stderr: '' } }
   })
   on('ui.toast', (_$: unknown, e: { text?: string; message?: string }) => {
@@ -616,6 +618,28 @@ test('with enabled off, even rm runs at once', { options: { enabled: false } }, 
   expect(seen.argv).toEqual([])
 })
 
+for (const answer of ['run', 'cancel'] as const) {
+  test(`a ${answer} ends the hold at once, without waiting out a slow pause, and frees the next held command`, async ($, on) => {
+    const { seen } = world(on, { pauseMs: 3000 })
+    const first = $.tool.call({ tool: 'Bash', command: 'rm -rf build' })
+    await holding(seen)
+    const second = $.tool.call({ tool: 'Bash', command: 'rm -rf dist' })
+    await sleep(60)
+    const band = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
+    const late = sleep(1000).then(() => 'still held')
+    if (answer === 'run') await click(band, 'blast-run')
+    else await endHold(band)
+    expect(await Promise.race([first.then(() => 'answered'), late])).toBe('answered')
+    for (let tries = 0; tries < 50 && !(await band.find({ key: 'blast-run' })); tries++) {
+      await sleep(10)
+      await band.redraw()
+    }
+    await click(band, 'blast-run')
+    expect(await Promise.race([second.then(() => 'answered'), late])).toBe('answered')
+    await band.unmount()
+  })
+}
+
 test('the pause tries sleep first, then powershell, then ping, and never the hook clock', async ($, on) => {
   const first = world(on)
   const call = $.tool.call({ tool: 'Bash', command: 'rm -rf build' })
@@ -626,7 +650,7 @@ test('the pause tries sleep first, then powershell, then ping, and never the hoo
   await call
   await band.unmount()
 
-  expect(first.seen.argv.filter(line => !line.startsWith('sleep 0.25'))).toEqual([])
+  expect(first.seen.argv.filter(line => !line.startsWith('sleep 1'))).toEqual([])
   expect(first.seen.argv.length).toBeGreaterThan(1)
 })
 
@@ -638,8 +662,8 @@ test('when sleep is missing the pause falls back to powershell', async ($, on) =
   await cancel($)
   await call
 
-  expect(seen.argv[0]).toBe('sleep 0.25')
-  expect(seen.argv.some(line => line.startsWith('powershell -NoProfile -NonInteractive -Command Start-Sleep -Milliseconds 250'))).toBe(true)
+  expect(seen.argv[0]).toBe('sleep 1')
+  expect(seen.argv.some(line => line.startsWith('powershell -NoProfile -NonInteractive -Command Start-Sleep -Milliseconds 1000'))).toBe(true)
 })
 
 test('when sleep and powershell are both missing the pause falls back to ping, whose unanswered exit still counts as a wait', async ($, on) => {
@@ -650,7 +674,7 @@ test('when sleep and powershell are both missing the pause falls back to ping, w
   await cancel($)
   const result = JSON.stringify(await call)
 
-  expect(seen.argv.some(line => line.startsWith('ping -n 1 -w 250'))).toBe(true)
+  expect(seen.argv.some(line => line.startsWith('ping -n 1 -w 1000'))).toBe(true)
   expect(result).not.toContain('hit an error')
   expect(result).toContain('pressed Cancel')
 })
@@ -670,7 +694,7 @@ test('a waiter that fails once is tried again on the next hold, so one slow mome
   await cancel($)
   const result = JSON.stringify(await second)
 
-  expect(seen.argv.filter(line => !line.startsWith('git'))[0]).toBe('sleep 0.25')
+  expect(seen.argv.filter(line => !line.startsWith('git'))[0]).toBe('sleep 1')
   expect(result).toContain('pressed Cancel')
 })
 

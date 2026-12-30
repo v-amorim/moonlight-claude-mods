@@ -206,8 +206,8 @@ async function loadName($: EngineInterface, mine: Held) {
 
 // A hold's own time is 10 s, but time inside a `$` call is free, so the hold waits on a short child process.
 const PAUSES = {
-  windows: [['sleep', '0.25'], ['powershell', '-NoProfile', '-NonInteractive', '-Command', 'Start-Sleep -Milliseconds 250'], ['ping', '-n', '1', '-w', '250', '192.0.2.1']],
-  other: [['sleep', '0.25'], ['perl', '-e', 'select(undef,undef,undef,0.25)']],
+  windows: [['sleep', '1'], ['powershell', '-NoProfile', '-NonInteractive', '-Command', 'Start-Sleep -Milliseconds 1000'], ['ping', '-n', '1', '-w', '1000', '192.0.2.1']],
+  other: [['sleep', '1'], ['perl', '-e', 'select(undef,undef,undef,1)']],
 }
 let pauseAt = 0
 let isWindows: boolean | undefined
@@ -234,6 +234,26 @@ async function pause($: EngineInterface) {
     }
   }
   throw new Error('no way to wait')
+}
+
+const sleepers = new Set<() => void>()
+// Ends every running wait: the card was answered, interrupted or taken down.
+const wake = () => {
+  for (const rise of sleepers) rise()
+}
+
+// A pause that wake() cuts short, since starting and ending its process is slow on a loaded machine.
+async function pauseOrWake($: EngineInterface) {
+  let rise = () => {}
+  const woken = new Promise<void>(resolve => {
+    rise = resolve
+    sleepers.add(rise)
+  })
+  try {
+    await Promise.race([pause($), woken])
+  } finally {
+    sleepers.delete(rise)
+  }
 }
 
 // A surface that draws the band can hold the call on a card; VS Code chat, -p and SDK sessions cannot, and ask in their own dialog instead.
@@ -270,6 +290,7 @@ function choose($: EngineInterface, id: string) {
   else if (id === GUARD.worktree && held.canWorktree && !held.isUnchecked) held.decision = 'worktree'
   // Cancel asks why first; Enter on the field, empty or not, ends the hold.
   else if (id === GUARD.cancel) held.isAsking = true
+  if (held.decision !== null) wake()
   $.ui.invalidate('ui.render')
 }
 
@@ -277,6 +298,7 @@ function sendReason($: EngineInterface, value: string) {
   if (!held || held.decision !== null || !held.isAsking) return
   held.reason = cleanReason(value)
   held.decision = 'cancel'
+  wake()
   $.ui.invalidate('ui.render')
 }
 
@@ -293,7 +315,7 @@ async function hold($: EngineInterface, next: { signal: AbortSignal }, view: Hol
   while (held !== null) {
     if (next.signal.aborted) return { decision: 'interrupted' }
     try {
-      await pause($)
+      await pauseOrWake($)
     } catch {
       return { decision: 'error' }
     }
@@ -304,16 +326,18 @@ async function hold($: EngineInterface, next: { signal: AbortSignal }, view: Hol
   held = mine
   pauseAt = 0
   try {
+    next.signal.addEventListener('abort', wake, { once: true })
     if (!view.isUnchecked) void Promise.resolve().then(() => loadName($, mine)).catch(() => undefined)
     $.ui.invalidate('ui.render')
     while (mine.decision === null) {
       if (next.signal.aborted) mine.decision = 'interrupted'
-      else await pause($)
+      else await pauseOrWake($)
     }
   } catch {
     mine.decision = 'error'
   } finally {
     if (held === mine) held = null
+    wake()
     hovered = null
     $.ui.invalidate('ui.render')
   }

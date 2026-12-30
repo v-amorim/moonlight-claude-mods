@@ -21,7 +21,7 @@ const neutral = (path: string) => path.replace(/\\/g, '/').replace(/^[A-Za-z]:/,
 
 const edit = (session: string, minutesAgo: number, path = FILE, prompt?: number) => JSON.stringify([{ path, session, at: NOW - minutesAgo * MIN, ...(prompt === undefined ? {} : { prompt }) }])
 
-type Setup = { cwd?: string; configDir?: string; throws?: boolean; surfaces?: string[]; answer?: string; sizes?: Record<string, number> }
+type Setup = { cwd?: string; configDir?: string; throws?: boolean; surfaces?: string[]; answer?: string; sizes?: Record<string, number>; pauseMs?: number }
 
 // An in-memory disk, the session id, the clock, a waiter that counts its waits, and a bottom tool.call that runs edits.
 function world(on: any, given: Record<string, string>, setup: Setup = {}) {
@@ -73,7 +73,7 @@ function world(on: any, given: Record<string, string>, setup: Setup = {}) {
   on('session.surfaces', () => ({ value: setup.surfaces ?? ['terminal'] }))
   on('process.run', async () => {
     seen.pauses++
-    await sleep(5)
+    await sleep(setup.pauseMs ?? 5)
     return { value: { exitCode: 0, stdout: '', stderr: '' } }
   })
   const clock = mock.clock(on, { now: NOW })
@@ -268,6 +268,14 @@ test('a transcript that is too large is never read, and the short id stays', asy
   expect(await textOf(ui, /^other$/)).toBeDefined()
   await click(ui, 'guard-proceed')
   await pending
+  await ui.unmount()
+})
+
+test('an answer ends the hold at once, without waiting out a slow pause', async ($, on) => {
+  const { pending, ui } = await held($, on, OTHER, { pauseMs: 3000 })
+  const late = sleep(1000).then(() => 'still held')
+  await click(ui, 'guard-proceed')
+  expect(await Promise.race([pending.then(() => 'answered'), late])).toBe('answered')
   await ui.unmount()
 })
 

@@ -403,8 +403,8 @@ async function toggleList($: EngineInterface) {
 
 // A hook's own time is 10 s, but time inside a `$` call is free, so the hold waits on a short child process.
 const PAUSES = {
-  windows: [['sleep', '0.25'], ['powershell', '-NoProfile', '-NonInteractive', '-Command', 'Start-Sleep -Milliseconds 250'], ['ping', '-n', '1', '-w', '250', '192.0.2.1']],
-  other: [['sleep', '0.25'], ['perl', '-e', 'select(undef,undef,undef,0.25)']],
+  windows: [['sleep', '1'], ['powershell', '-NoProfile', '-NonInteractive', '-Command', 'Start-Sleep -Milliseconds 1000'], ['ping', '-n', '1', '-w', '1000', '192.0.2.1']],
+  other: [['sleep', '1'], ['perl', '-e', 'select(undef,undef,undef,1)']],
 }
 let pauseAt = 0
 let isWindows: boolean | undefined
@@ -449,6 +449,26 @@ async function pause($: EngineInterface) {
     }
   }
   throw new Error('no way to wait')
+}
+
+const sleepers = new Set<() => void>()
+// Ends every running wait: the card was answered, interrupted or taken down.
+const wake = () => {
+  for (const rise of sleepers) rise()
+}
+
+// A pause that wake() cuts short, since starting and ending its process is slow on a loaded machine.
+async function pauseOrWake($: EngineInterface) {
+  let rise = () => {}
+  const woken = new Promise<void>(resolve => {
+    rise = resolve
+    sleepers.add(rise)
+  })
+  try {
+    await Promise.race([pause($), woken])
+  } finally {
+    sleepers.delete(rise)
+  }
 }
 
 // Both panes' title line: Details and Settings as tabs, the shown one open.
@@ -825,7 +845,10 @@ async function choose($: EngineInterface, id: string) {
     $.ui.invalidate('ui.render')
     return
   }
-  if (id === 'blast-run') held.decision = 'run'
+  if (id === 'blast-run') {
+    held.decision = 'run'
+    wake()
+  }
   // Cancel asks why first; Enter on the field, empty or not, ends the hold.
   if (id === 'blast-cancel') held.isAsking = true
   if (id === 'blast-details') await toggleList($)
@@ -842,6 +865,7 @@ async function keepStored($: EngineInterface) {
   // It carries the full command because the stored answer matches only that exact text.
   if (entry && card.decision === 'run') tell($, fill(text.waiting.nudge, { command: card.command.trimEnd() }))
   held = null
+  wake()
   hovered = null
   if (await isPaneOpen($, LIST_PANE).catch(() => false)) {
     await $.ui.close({ id: LIST_PANE }).catch(() => undefined)
@@ -862,6 +886,7 @@ async function sendReason($: EngineInterface, value: string) {
   touch(held, now)
   held.reason = cleanReason(value)
   held.decision = 'cancel'
+  wake()
   await keepStored($)
   $.ui.invalidate('ui.render')
 }
@@ -908,7 +933,7 @@ async function holdRisky($: EngineInterface, next:{ signal: AbortSignal }, risk:
   while (held !== null) {
     if (next.signal.aborted) return { deny: fill(text.deny.held, { why: refusal('interrupted') }) }
     try {
-      await pause($)
+      await pauseOrWake($)
     } catch {
       return { deny: fill(text.deny.held, { why: refusal('error') }) }
     }
@@ -918,6 +943,7 @@ async function holdRisky($: EngineInterface, next:{ signal: AbortSignal }, risk:
   pauseAt = 0
   let isSilent = false
   try {
+    next.signal.addEventListener('abort', wake, { once: true })
     mine.report = await measure(ioOf($), risk)
     mine.plain = plainFor(risk, mine.report)
     if (mine.report.isHarmless && !isAlwaysCard) {
@@ -944,7 +970,7 @@ async function holdRisky($: EngineInterface, next:{ signal: AbortSignal }, risk:
             mine.leftMs = left
             $.ui.invalidate('ui.render')
           }
-          await pause($)
+          await pauseOrWake($)
         }
       }
     }
@@ -952,6 +978,7 @@ async function holdRisky($: EngineInterface, next:{ signal: AbortSignal }, risk:
     mine.decision = 'error'
   } finally {
     if (held === mine) held = null
+    wake()
     hovered = null
     await $.state.set({ plugin: 'mod-blast-radius', key: 'holding' }, false).catch(() => undefined)
     if (await isPaneOpen($, LIST_PANE).catch(() => false)) {
@@ -978,7 +1005,7 @@ async function useStored($: EngineInterface, next: { signal: AbortSignal }, comm
   while (held?.isStored && keyOf(held.command) === keyOf(command)) {
     if (next.signal.aborted) return { deny: fill(text.deny.held, { why: refusal('interrupted') }) }
     try {
-      await pause($)
+      await pauseOrWake($)
     } catch {
       return { deny: fill(text.deny.held, { why: refusal('error') }) }
     }
@@ -1227,6 +1254,7 @@ function guardFailed($: EngineInterface, e: any, next: any) {
   if (deny === null) return next(e)
   // The hold may never wake to take its card down, and the next command would wait behind it.
   if (held && keyOf(held.command) === keyOf(command)) held = null
+  wake()
   $.ui.invalidate('ui.render')
   // Not awaited: this handler has a second to answer, or the command runs after all.
   void noteCheck($, e, 'denied')
