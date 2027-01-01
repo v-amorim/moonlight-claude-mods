@@ -75,15 +75,36 @@ export default {
     "usage": "Use /mod-blast-radius pass 15, 30, 60, inf or off",
     "isOn": " Pass on: {left}."
   },
+  "list": {
+    "head": { "one": "{n} command is waiting", "many": "{n} commands are waiting" },
+    "cancel": "Cancel",
+    "run": "Run",
+    "cancelAll": "Cancel all",
+    "runAll": "Run all {n}",
+    "runShown": "Run these {n}",
+    "more": "{n} more",
+    "back": "Back to all {n}",
+    "whyOne": "Why cancel {what}?",
+    "whyAll": "Why cancel all {n}?",
+    "pickOne": "Click a command in the list first, then Details",
+    "tipOpen": "opens the full card of this command",
+    "tipCancel": "stops this command from running",
+    "tipRun": "runs this command as it is",
+    "tipCancelAll": "stops every command that is waiting",
+    "tipRunAll": "runs the commands listed here; one that arrives later waits for you",
+    "tipMore": "shows the rest of the list",
+    "tipBack": "goes back to the list, nothing is decided"
+  },
   "waiting": {
     "approve": { "one": "Approve {n} command", "many": "Approve {n} commands" },
     "tip": "opens the card for {command} again; your answer applies when Claude asks for it again",
-    "busy": "Answer the card on screen first",
+    "tipMany": "opens all {n} in one list again; an answer applies when Claude asks for that command again",
     "approved": { "one": "Approved · waiting for Claude", "many": "{n} approved · waiting for Claude" },
     "answered": { "one": "Answered · waiting for Claude", "many": "{n} answered · waiting for Claude" },
     "approvedNote": "Approved. It runs when Claude asks for it again.",
     "answeredNote": "Answered. Claude is told when it asks for it again.",
-    "nudge": "The user approved a command blast-radius held earlier. If it is still needed, run it again exactly as written below, so the stored approval applies. If it is no longer needed, because it was done another way or superseded, say so and do not run it.\n\n```\n{command}\n```"
+    "nudge": "The user approved a command blast-radius held earlier. If it is still needed, run it again exactly as written below, so the stored approval applies. If it is no longer needed, because it was done another way or superseded, say so and do not run it.\n\n```\n{command}\n```",
+    "nudgeMany": "The user approved {n} commands blast-radius held earlier. Run each one that is still needed exactly as written below, in its own call, so the stored approval applies. If one is no longer needed, because it was done another way or superseded, say so and do not run it.\n\n{commands}"
   },
   "atLeast": "at least ",
   "orMore": " or more",

@@ -82,11 +82,13 @@ type World = {
   pending?: string[]
   noSession?: boolean
   birthFails?: boolean
+  // How long another mod holds the `holding` signal, as one that starts a process on it does.
+  signalMs?: number
 }
 
 // Everything the engine would answer, plus a record of what the hold did.
 function world(on: (event: string, handler: (...args: any[]) => unknown) => void, setup: World = {}) {
-  const seen = { ran: 0, commands: [] as string[], toasts: [] as string[], argv: [] as string[], births: [] as string[][], reads: 0, stats: 0, panes: new Set<string>(), opened: [] as string[], failed: new Set<string>() }
+  const seen = { ran: 0, commands: [] as string[], toasts: [] as string[], argv: [] as string[], births: [] as string[][], reads: 0, stats: 0, panes: new Set<string>(), opened: [] as string[], signals: [] as unknown[], failed: new Set<string>() }
   const files = { ...FILES, ...setup.files }
   const keepPath = `${setup.configDir ? setup.configDir.replace(/\\/g, '/').replace(/\/$/, '') : 'C:/Users/me/.claude'}/mods-data/mod-blast-radius/keep.json`
   const rules = { current: setup.rules }
@@ -178,7 +180,13 @@ function world(on: (event: string, handler: (...args: any[]) => unknown) => void
     seen.panes.delete(e.id)
     return { value: {} }
   })
-  on('state.set', () => ({ value: { isSet: true, version: 1 } }))
+  on('state.set', async (_$: unknown, e: { key?: string; value?: unknown }) => {
+    if (e.key === 'holding') {
+      if (setup.signalMs) await sleep(setup.signalMs)
+      seen.signals.push(e.value)
+    }
+    return { value: { isSet: true, version: 1 } }
+  })
   on('config.list', () => ({ value: setup.configRows ?? [] }))
   on('tool.check', () => ({ decision: setup.verdict ?? 'allow', ...(setup.verdictReason ? { reason: setup.verdictReason } : {}) }))
   on('tool.call', (_$: unknown, e: { command?: string }) => {
@@ -230,6 +238,37 @@ const holding = async (seen: { argv: string[] }) => {
 }
 
 const textOf = async (band: any, pattern: RegExp) => (await band.find({ type: 'Text', text: pattern }))?.text as string | undefined
+
+const DEPLOY = 'make deploy TARGET=prod'
+// Past the time a click is still taken for one aimed at the layout before.
+const SETTLED = 500
+const until = async (band: any, key: string) => {
+  for (let tries = 0; tries < 200 && !(await band.find({ key })); tries++) {
+    await sleep(10)
+    await band.redraw()
+  }
+  expect(await band.find({ key }), key).toBeDefined()
+}
+// The list's rows by card id, top to bottom.
+const rowIds = async (band: any) => {
+  const found: number[] = []
+  for (let id = 1; id < 40; id++) if (await band.find({ key: `blast-row-run-${id}` })) found.push(id)
+  return found
+}
+// Holds the commands one after the other and hands over the band with their list settled.
+async function listed($: any, on: any, commands: string[], setup: World = {}, at = BAND) {
+  const { seen, clock } = world(on, setup)
+  const band = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...at })
+  const calls: Promise<any>[] = []
+  for (const command of commands) {
+    calls.push($.tool.call({ tool: 'Bash', command }))
+    await sleep(40)
+  }
+  await until(band, 'blast-all-run')
+  await clock.advance(SETTLED)
+  await band.redraw()
+  return { seen, clock, calls, band, ids: await rowIds(band) }
+}
 
 // Holds a command, mounts the band, and hands it over; the hold ends with Cancel.
 async function withCard($: any, on: any, command: string, setup: World, check: (band: any, seen: any) => Promise<void>, band = BAND) {
@@ -619,26 +658,210 @@ test('with enabled off, even rm runs at once', { options: { enabled: false } }, 
 })
 
 for (const answer of ['run', 'cancel'] as const) {
-  test(`a ${answer} ends the hold at once, without waiting out a slow pause, and frees the next held command`, async ($, on) => {
-    const { seen } = world(on, { pauseMs: 3000 })
-    const first = $.tool.call({ tool: 'Bash', command: 'rm -rf build' })
-    await holding(seen)
-    const second = $.tool.call({ tool: 'Bash', command: 'rm -rf dist' })
-    await sleep(60)
-    const band = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
-    const late = sleep(1000).then(() => 'still held')
-    if (answer === 'run') await click(band, 'blast-run')
-    else await endHold(band)
-    expect(await Promise.race([first.then(() => 'answered'), late])).toBe('answered')
-    for (let tries = 0; tries < 50 && !(await band.find({ key: 'blast-run' })); tries++) {
-      await sleep(10)
-      await band.redraw()
+  test(`a ${answer} on one row ends that hold at once, without waiting out a slow pause, and leaves the other in full`, async ($, on) => {
+    const { calls, band, clock, ids } = await listed($, on, ['rm -rf build', DEPLOY], { pauseMs: 3000 })
+    const late = sleep(1500).then(() => 'still held')
+    if (answer === 'run') await click(band, `blast-row-run-${ids[0]}`)
+    else {
+      await click(band, `blast-row-cancel-${ids[0]}`)
+      await band.input({ key: REASON, text: '', kind: 'submit' })
     }
+    expect(await Promise.race([calls[0]!.then(() => 'answered'), late])).toBe('answered')
+    await band.redraw()
+    expect(await band.find({ key: 'blast-all-run' })).toBeUndefined()
+    await clock.advance(SETTLED)
     await click(band, 'blast-run')
-    expect(await Promise.race([second.then(() => 'answered'), late])).toBe('answered')
+    expect(await Promise.race([calls[1]!.then(() => 'answered'), late])).toBe('answered')
     await band.unmount()
   })
 }
+
+test('several holds draw one list, in order, each row with its words, and no full card', async ($, on) => {
+  const { calls, band, ids } = await listed($, on, ['rm -rf build', DEPLOY])
+  expect(await textOf(band, /commands are waiting/)).toBe('! 2 commands are waiting')
+  const rows = await Promise.all(ids.map(async id => [await labelOf(band, `blast-open-verb-${id}`), await labelOf(band, `blast-open-place-${id}`)]))
+  expect(rows).toEqual([['Delete 2 files', 'C:/w/build/'], ['Deploy to production', 'Puts a new version live for real…']])
+  expect([await labelOf(band, `blast-row-cancel-${ids[0]}`), await labelOf(band, `blast-row-run-${ids[0]}`)]).toEqual([' Cancel ', ' Run '])
+  expect([await labelOf(band, 'blast-all-cancel'), await labelOf(band, 'blast-all-run')]).toEqual([' Cancel all ', ' Run all 2 '])
+  expect(await band.find({ key: 'blast-run' })).toBeUndefined()
+  await click(band, 'blast-all-run')
+  await Promise.all(calls)
+  await band.unmount()
+})
+
+test('Run all runs every command on the list, with one toast', async ($, on) => {
+  const { seen, calls, band } = await listed($, on, ['rm -rf build', DEPLOY, 'rm build/a.js'])
+  await click(band, 'blast-all-run')
+  await Promise.all(calls)
+  expect([...seen.commands].sort()).toEqual([DEPLOY, 'rm -rf build', 'rm build/a.js'].sort())
+  await band.redraw()
+  expect(JSON.stringify(await band.drawn()).match(/"key":"toast-blast-\d+-text"/g)?.length).toBe(1)
+  await band.unmount()
+})
+
+test('a command that only just joined is left out of Run all and of its own Run until the next click', async ($, on) => {
+  const { seen, calls, band, clock, ids } = await listed($, on, ['rm -rf build', DEPLOY])
+  const third = $.tool.call({ tool: 'Bash', command: 'rm build/a.js' })
+  const last = ids[1]! + 1
+  await until(band, `blast-row-run-${last}`)
+  expect(await labelOf(band, 'blast-all-run')).toBe(' Run all 3 ')
+  await click(band, `blast-row-run-${last}`)
+  await click(band, 'blast-all-run')
+  await Promise.all(calls)
+  expect([...seen.commands].sort()).toEqual([DEPLOY, 'rm -rf build'].sort())
+  await clock.advance(SETTLED)
+  await band.redraw()
+  await click(band, 'blast-run')
+  await third
+  expect(seen.commands).toContain('rm build/a.js')
+  await band.unmount()
+})
+
+test('a second click right after a row ran does not run the command that took its place', async ($, on) => {
+  const { seen, calls, band, clock, ids } = await listed($, on, ['rm -rf build', DEPLOY, 'rm build/a.js'])
+  await click(band, `blast-row-run-${ids[0]}`)
+  await calls[0]
+  await band.redraw()
+  await click(band, `blast-row-run-${ids[1]}`)
+  await sleep(60)
+  expect(seen.commands).toEqual(['rm -rf build'])
+  await clock.advance(SETTLED)
+  await click(band, 'blast-all-run')
+  await Promise.all(calls)
+  await band.unmount()
+})
+
+test('Cancel on a row asks why in place of the bottom buttons, names the command, and cancels only it', async ($, on) => {
+  const { seen, calls, band, clock, ids } = await listed($, on, ['rm -rf build', DEPLOY])
+  await click(band, `blast-row-cancel-${ids[0]}`)
+  await band.redraw()
+  expect(await textOf(band, /^Why cancel/)).toBe('Why cancel Delete 2 files?')
+  for (const key of ['blast-all-run', 'blast-all-cancel', `blast-row-run-${ids[1]}`]) expect(await band.find({ key }), key).toBeUndefined()
+  await band.input({ key: REASON, text: 'still in use', kind: 'submit' })
+  expect(JSON.stringify(await calls[0])).toContain('said why: \\"still in use\\"')
+  expect(seen.ran).toBe(0)
+  await clock.advance(SETTLED)
+  await band.redraw()
+  await click(band, 'blast-run')
+  await calls[1]
+  expect(seen.commands).toEqual([DEPLOY])
+  await band.unmount()
+})
+
+test('Cancel all sends one reason to every command, and the way back decides nothing', async ($, on) => {
+  const { seen, calls, band } = await listed($, on, ['rm -rf build', DEPLOY])
+  await click(band, 'blast-all-cancel')
+  await band.redraw()
+  expect(await textOf(band, /^Why cancel/)).toBe('Why cancel all 2?')
+  await click(band, 'blast-reason-back')
+  await band.redraw()
+  expect(await labelOf(band, 'blast-all-run')).toBe(' Run all 2 ')
+  await click(band, 'blast-all-cancel')
+  await band.input({ key: REASON, text: 'not today', kind: 'submit' })
+  for (const call of calls) expect(JSON.stringify(await call)).toContain('said why: \\"not today\\"')
+  expect(seen.ran).toBe(0)
+  await band.unmount()
+})
+
+for (const icons of ['nerd', 'safe']) {
+  test(`a click on a row opens its full card, and Back returns to the list with nothing decided (icons ${icons})`, { options: { icons } }, async ($, on) => {
+    const { seen, calls, band, ids } = await listed($, on, ['rm -rf build', DEPLOY])
+    await click(band, `blast-open-place-${ids[1]}`)
+    await band.redraw()
+    // The long run label keeps its words, so the way back drops its own.
+    expect([await labelOf(band, 'blast-back'), await labelOf(band, 'blast-run')]).toEqual([' ‹ 2 ', ' Deploy to production '])
+    await click(band, 'blast-back')
+    await band.redraw()
+    await click(band, `blast-open-verb-${ids[0]}`)
+    await band.redraw()
+    expect([await labelOf(band, 'blast-back'), await labelOf(band, 'blast-run')]).toEqual([' ‹ Back to all 2 ', ' Delete 2 files '])
+    await click(band, 'blast-details')
+    expect([...seen.panes]).toContain('blast-radius-list')
+    await click(band, 'blast-back')
+    await band.redraw()
+    expect([...seen.panes]).toEqual([])
+    expect(await labelOf(band, 'blast-all-run')).toBe(' Run all 2 ')
+    expect(seen.ran).toBe(0)
+    await click(band, 'blast-all-run')
+    await Promise.all(calls)
+    await band.unmount()
+  })
+}
+
+test('a card in use stays in full when another command joins, with the way back to the list', async ($, on) => {
+  const { seen, clock } = world(on)
+  const first = $.tool.call({ tool: 'Bash', command: 'rm -rf build' })
+  await holding(seen)
+  const band = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
+  await click(band, 'blast-details')
+  const second = $.tool.call({ tool: 'Bash', command: DEPLOY })
+  await until(band, 'blast-back')
+  expect(await labelOf(band, 'blast-run')).toBe(' Delete 2 files ')
+  await clock.advance(SETTLED)
+  await click(band, 'blast-run')
+  await first
+  await clock.advance(SETTLED)
+  await band.redraw()
+  expect(await labelOf(band, 'blast-run')).toBe(' Deploy to production ')
+  await click(band, 'blast-run')
+  await second
+  expect(seen.commands).toEqual(['rm -rf build', DEPLOY])
+  await band.unmount()
+})
+
+const SEVEN = Array.from({ length: 7 }, (_, at) => `${DEPLOY} N=${at}`)
+
+test('past five commands the list shows five and "2 more"; the button runs only the five on screen', async ($, on) => {
+  const { seen, calls, band, ids } = await listed($, on, SEVEN, { pauseMs: 400 })
+  expect(ids.length).toBe(5)
+  expect(await textOf(band, /commands are waiting/)).toBe('! 7 commands are waiting')
+  expect([await labelOf(band, 'blast-list-more'), await labelOf(band, 'blast-all-run')]).toEqual([' 2 more ', ' Run these 5 '])
+  await click(band, 'blast-all-run')
+  await Promise.all(calls.slice(0, 5))
+  expect([...seen.commands].sort()).toEqual(SEVEN.slice(0, 5))
+  await band.redraw()
+  expect(await labelOf(band, 'blast-all-run')).toBe(' Run all 2 ')
+  await click(band, 'blast-all-run')
+  await Promise.all(calls)
+  await band.unmount()
+})
+
+test('"2 more" opens the rest of the list', async ($, on) => {
+  const { calls, band } = await listed($, on, SEVEN, { pauseMs: 400 })
+  await click(band, 'blast-list-more')
+  await band.redraw()
+  expect((await rowIds(band)).length).toBe(7)
+  expect(await labelOf(band, 'blast-all-run')).toBe(' Run all 7 ')
+  await click(band, 'blast-all-run')
+  await Promise.all(calls)
+  await band.unmount()
+})
+
+for (const [maxRows, rows] of [[10, 3], [7, 1], [6, 1]] as const) {
+  test(`a band of ${maxRows} rows lists ${rows} of 7 commands and keeps the bottom buttons`, async ($, on) => {
+    const { calls, band, clock } = await listed($, on, SEVEN, { pauseMs: 400 }, bandOf(maxRows))
+    expect((await rowIds(band)).length).toBe(rows)
+    expect(await band.find({ key: 'blast-all-run' })).toBeDefined()
+    await band.unmount()
+    const tall = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
+    await clock.advance(SETTLED)
+    await click(tall, 'blast-list-more')
+    await tall.redraw()
+    await click(tall, 'blast-all-run')
+    await Promise.all(calls)
+    await tall.unmount()
+  })
+}
+
+test('a harmless command runs at once while a card is up', async ($, on) => {
+  const { seen } = world(on)
+  const call = $.tool.call({ tool: 'Bash', command: 'rm -rf build' })
+  await holding(seen)
+  await $.tool.call({ tool: 'Bash', command: 'mv a.txt b.txt' })
+  expect(seen.commands).toEqual(['mv a.txt b.txt'])
+  await cancel($)
+  await call
+})
 
 test('the pause tries sleep first, then powershell, then ping, and never the hook clock', async ($, on) => {
   const first = world(on)
@@ -1360,6 +1583,37 @@ test('a throw while holding a risky command still stops it: it is refused, never
 
   expect(seen.ran).toBe(0)
   expect(result).toContain('did not run it')
+})
+
+test('a slow reader of the holding signal delays neither the card nor the answer', async ($, on) => {
+  const { seen } = world(on, { signalMs: 1500 })
+  const call = $.tool.call({ tool: 'Bash', command: 'rm -rf build' })
+  await holding(seen)
+  const band = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
+  expect(await labelOf(band, 'blast-run')).toBe(' Delete 2 files ')
+  await click(band, 'blast-run')
+  await call
+  expect(seen.ran).toBe(1)
+  expect(seen.signals).toEqual([])
+  for (let tries = 0; tries < 500 && seen.signals.length < 2; tries++) await sleep(10)
+  expect(seen.signals).toEqual([true, false])
+  await band.unmount()
+})
+
+test('two holds at once signal once: up with the first, gone with the last', async ($, on) => {
+  const { seen, calls, band, clock, ids } = await listed($, on, ['rm -rf build', DEPLOY], { signalMs: 50 })
+  await click(band, `blast-row-run-${ids[0]}`)
+  await calls[0]
+  await sleep(120)
+  expect(seen.signals).toEqual([true])
+  await clock.advance(SETTLED)
+  await band.redraw()
+  await click(band, 'blast-run')
+  await calls[1]
+  for (let tries = 0; tries < 200 && seen.signals.length < 2; tries++) await sleep(10)
+  await sleep(80)
+  expect(seen.signals).toEqual([true, false])
+  await band.unmount()
 })
 
 test('an error from an allowed command passes through, never relabeled as a refusal', async ($, on) => {

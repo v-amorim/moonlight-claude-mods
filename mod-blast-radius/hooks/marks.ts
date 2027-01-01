@@ -4,11 +4,13 @@ export default {
   "glyphs": {
     "safe": {
       "cell": "■",
-      "cross": "×"
+      "cross": "×",
+      "back": "‹"
     },
     "nerd": {
       "cell": "{U+F0C8}",
-      "cross": "{U+F00D}"
+      "cross": "{U+F00D}",
+      "back": "‹"
     }
   },
   "keepChecks": 200,

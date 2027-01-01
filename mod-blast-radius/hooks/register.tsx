@@ -8,7 +8,7 @@ import { hiddenReadouts, labelsOf, pill, pillRow, splitRow, tabRow, tipLine, typ
 import { PACE_MS, paced } from './pace'
 import { relayedTo } from './relay'
 import { TOAST_MS, ToastList, toastCards } from './toasts'
-import { ACTION_EXTRA, ACTION_GAP, actionLabels, canOpenDoes, cardRows, HOTKEY, plainFor, segmentsOf, stepsView, whyOf, type Plain } from './explain'
+import { ACTION_EXTRA, ACTION_GAP, actionLabels, canOpenDoes, cardRows, cutEnd, HOTKEY, midCut, plainFor, segmentsOf, stepsView, whyOf, type Plain } from './explain'
 import { DESCRIBED_SCHEMA, describePrompt, parseDescribed, recentPrompts, SYSTEM, verdictOf, type Described } from './haiku'
 import { colorLines, colorStep, LEGEND, wrapSpans, type Role, type Span } from './syntax'
 import { measure, tilde, type Io, type Report } from './preview'
@@ -41,7 +41,8 @@ const plural = (count: number, unit: Unit) => fill(count === 1 ? unit.one : unit
 type Decision = 'run' | 'cancel' | 'interrupted' | 'error' | 'idle'
 // isDescribing: Haiku is still writing the card's words.
 // isFull: the Details pane shows the whole command, not its first rows; isDoesOpen: the card shows its whole sentence, not two rows.
-type Held = { command: string; risk: Risk; report: Report | null; plain: Plain | null; decision: Decision | null; described?: Described; isDescribing?: boolean; isFull?: boolean; isDoesOpen?: boolean; isAsking?: boolean; isStored?: boolean; touchedAt?: number; leftMs?: number; limitMs?: number; draft?: string; reason?: string }
+// joinedAt: when it came on screen; isQuiet: another card of the same batch toasts for it.
+type Held = { id: number; joinedAt: number; isQuiet?: boolean; command: string; risk: Risk; report: Report | null; plain: Plain | null; decision: Decision | null; described?: Described; isDescribing?: boolean; isFull?: boolean; isDoesOpen?: boolean; isAsking?: boolean; isStored?: boolean; touchedAt?: number; leftMs?: number; limitMs?: number; draft?: string; reason?: string }
 
 // Commands whose card timed out, by exact text: the chip lists them and a stored answer waits for the next identical call.
 type Waiting = { held: Held; answer: { decision: 'run' | 'cancel'; reason?: string } | null }
@@ -96,6 +97,21 @@ const DOES_MORE = 'blast-does-more'
 const REASON_FIELD = 'blast-reason'
 const REASON_SEND = 'blast-reason-send'
 const REASON_BACK = 'blast-reason-back'
+// The list's controls; all but More and Back carry the ids they were drawn with, as in `blast-all-run:3,4`, so a click answers only those.
+const LIST_OPEN = 'blast-open'
+const LIST_RUN = 'blast-row-run'
+const LIST_CANCEL = 'blast-row-cancel'
+const LIST_RUN_ALL = 'blast-all-run'
+const LIST_CANCEL_ALL = 'blast-all-cancel'
+const LIST_MORE = 'blast-list-more'
+const LIST_BACK = 'blast-back'
+// Rows drawn before "more" is pressed.
+const LIST_ROWS = 5
+const TIME_CELLS = 6
+// Wider than any row, so the place comes whole and is cut once.
+const PLACE_WIDTH = 200
+// A click this soon after the list changed was aimed at what stood there before.
+const SETTLE_MS = 400
 // Claude reads the reason in one line, so a long one is cut here.
 const REASON_MAX = 300
 const DESCRIBE_CAP = 500
@@ -118,8 +134,30 @@ let isAlwaysCard = false
 let iconMode: IconMode = 'auto'
 let look: Look = lookFor(false)
 
-// One hold at a time: Bash calls in a turn run in order, but a subagent's can overlap.
+// Every measured command with no answer yet, in the order it came: subagents' calls overlap, and the chip reopens older ones.
+let queue: Held[] = []
+let lastId = 0
+// The one drawn as a full card; null while the list draws.
 let held: Held | null = null
+// The one the person opened from the list or started to use; it stays in full when others join. Ends when it is answered or on Back.
+let opened: Held | null = null
+// The list's reason field: whom it cancels and what is typed so far.
+let asking: { ids: number[]; draft: string } | null = null
+// The person pressed "4 more"; ends when the list does.
+let isListOpen = false
+// What the last redraw left out: a command nobody could see loses no time.
+let undrawn = new Set<number>()
+// When a command last joined or left others on screen, which moves the buttons under the pointer.
+let shiftedAt = Number.NEGATIVE_INFINITY
+
+function refocus() {
+  const isQueued = (id: number) => queue.some(card => card.id === id)
+  if (asking) asking.ids = asking.ids.filter(isQueued)
+  if (asking?.ids.length === 0) asking = null
+  if (opened && !isQueued(opened.id)) opened = null
+  if (queue.length < 2) isListOpen = false
+  held = opened ?? (queue.length === 1 && !asking ? queue[0]! : null)
+}
 let note = ''
 let working = false
 // The control under the pointer, from its tip post: the card's tip row and the Details footer show it.
@@ -383,14 +421,14 @@ async function describe($: EngineInterface, mine: Held) {
     found = reply?.isAnswered ? parseDescribed(reply.text, risky.length) ?? undefined : undefined
     // No answer still gets a verdict line: with nothing to go on, it points to Details.
     if (!found) {
-      if (held === mine && mine.decision === null && mine.plain) mine.plain = { ...mine.plain, verdict: { isOk: false, why: text.verdict.noAnswer } }
+      if (mine.decision === null && mine.plain) mine.plain = { ...mine.plain, verdict: { isOk: false, why: text.verdict.noAnswer } }
       $.ui.invalidate('ui.render')
       return
     }
     describedCache.set(mine.command, found)
   }
   const cwd = String((await $.session.cwd().catch(() => '')) ?? '')
-  if (held !== mine || mine.decision !== null || !mine.plain) return
+  if (mine.decision !== null || !mine.plain) return
   mine.described = found
   mine.plain = { ...mine.plain, verb: found.verb, subject: undefined, does: found.does, undo: found.undo, targets: found.targets, verdict: verdictOf(found, mine.report, cwd) }
   $.ui.invalidate('ui.render')
@@ -411,6 +449,12 @@ async function closePanes($: EngineInterface, except = '') {
   }
 }
 
+async function closeDetails($: EngineInterface) {
+  if (!(await isPaneOpen($, LIST_PANE).catch(() => false))) return
+  await $.ui.close({ id: LIST_PANE }).catch(() => undefined)
+  await $.state.set({ plugin: 'mod-blast-radius', key: 'pane' }, false).catch(() => undefined)
+}
+
 // The Details entry on the card: a read-only pane with everything about the held command.
 async function toggleList($: EngineInterface) {
   if (await isPaneOpen($, LIST_PANE)) {
@@ -419,7 +463,7 @@ async function toggleList($: EngineInterface) {
     return
   }
   if (!held?.report) {
-    toast($, text.ui.nothingHeld)
+    toast($, queue.length > 0 ? text.list.pickOne : text.ui.nothingHeld)
     return
   }
   await closePanes($, LIST_PANE)
@@ -579,7 +623,7 @@ function loadChecks($: EngineInterface) {
 const savedChecks = paced()
 
 async function saveChecks($: EngineInterface) {
-  if (held) $.ui.invalidate('ui.render')
+  if (queue.length > 0) $.ui.invalidate('ui.render')
   await $.state.set({ plugin: 'mod-blast-radius', key: 'checks' }, JSON.parse(JSON.stringify(checks)))
 }
 
@@ -691,9 +735,155 @@ function spansText(Text: Elements['Text'], spans: Span[], key: string) {
   return <Text key={key} wrap="wrap">{spans.map((span, index) => <Text key={`${key}-${index}`} {...roleProps(span.role)}>{span.text}</Text>)}</Text>
 }
 
-// The held command as a card above the pills: what happens in plain words, what it touches, then Cancel, Details and the consequence. Every row fits the band.
-function holdCard({ Box, Button, Client, Input, Text }: Elements & { Button: (props: any) => RenderElement; Input: (props: any) => RenderElement }, state: Held, columns: number, maxRows: number, onKey: (id: string) => unknown, onInput: (value: string) => unknown, onSubmit: (value: string) => unknown, sessionNote = '') {
+type CardElements = Elements & { Button: (props: any) => RenderElement; Input: (props: any) => RenderElement }
+type Handlers = { onKey: (id: string) => unknown; onInput: (value: string) => unknown; onSubmit: (value: string) => unknown }
+
+// The controls the full card and the list share, drawn on the card's fill.
+function cardControls({ Box, Button, Client, Input, Text }: CardElements, bg: string, { onKey, onInput, onSubmit }: Handlers) {
+  // A Button nobody sees carries the digit: only a Button takes a hotkey, and a visible one inverts under the pointer.
+  const entry = (id: string, label: string, tipBody: string, tipGlyph: string, { hotkey, color, key = id }: { hotkey?: string; color?: string; key?: string } = {}) => (
+    <Box key={`${key}-pad`} flexDirection="row" flexShrink={0}>
+      {pill({ Box, Text }, look.nerd, THEME.surface3, <Client key={key} module="./entry.tsx" height={1} props={{ id, label, isOpen: true, bg: THEME.surface3, ...(hotkey ? { keycap: hotkey } : {}), nerd: look.nerd, tip: { glyph: tipGlyph, label, text: tipBody }, ...(color ? { color } : {}), still }} />, `${key}-pill`, bg)}
+      {hotkey ? (
+        <Box key={`${key}-key`} width={0} height={0} overflow="hidden">
+          <Button key={`${key}-hotkey`} label={label} hotkey={hotkey} plain onPress={() => onKey(id)} />
+        </Box>
+      ) : null}
+    </Box>
+  )
+  const hint = (id: string, key: string, label: string, tipBody: string) => {
+    const props = { id, label, isOpen: false, bg, keycap: key, idle: THEME.muted, still, nerd: look.nerd, tip: { glyph: key, label, text: tipBody } } satisfies EntryProps
+    return <Client key={id} module="./entry.tsx" width={entryCells(props)} height={1} props={props} />
+  }
+  // `question` stands at the field's right end.
+  const reasonRows = (draft = '', question = '') => {
+    const isEmpty = draft.trim() === ''
+    const sendLabel = isEmpty ? text.reason.skip : text.reason.send
+    const field = <Input key={REASON_FIELD} placeholder={text.reason.placeholder} value={draft} submitLabel={sendLabel} autoFocus onInput={onInput} onSubmit={onSubmit} />
+    return (
+      <Box key="hold-reason" flexDirection="column">
+        <Box key="hold-reason-field" flexDirection="row" backgroundColor={THEME.surface3} paddingX={1}>
+          <Box key="hold-reason-input" flexGrow={1} flexShrink={1}>{field}</Box>
+          {question ? <Box key="hold-reason-question" flexShrink={0} marginLeft={2}><Text color={THEME.muted}>{question}</Text></Box> : null}
+        </Box>
+        <Box key="hold-reason-hint" flexDirection="row" columnGap={1}>
+          {hint(REASON_SEND, text.reason.enter, sendLabel, isEmpty ? text.tips.reasonSkip : text.tips.reasonSend)}
+          <Text key="hold-reason-sep" color={style.colors.pills.separator}>{MARK.sep}</Text>
+          {hint(REASON_BACK, text.reason.esc, text.reason.back, text.tips.reasonBack)}
+        </Box>
+      </Box>
+    )
+  }
+  return { entry, hint, reasonRows }
+}
+
+type Fit = { shown: number; hasGaps: boolean; hasHead: boolean; hasMore: boolean }
+
+// How the list fits the band: the blank rows go first, then rows of the list, and the heading last.
+function listFit(count: number, maxRows: number): Fit {
+  const bodyRows = maxRows - 2 - 3 - (asking ? 1 : 0)
+  const wanted = isListOpen ? count : Math.min(LIST_ROWS, count)
+  // A list that is cut keeps one row for "more".
+  const shownIn = (room: number) => Math.min(wanted, room >= count ? count : room - 1)
+  if (shownIn(bodyRows - 3) === wanted) return { shown: wanted, hasGaps: true, hasHead: true, hasMore: wanted < count }
+  const shown = shownIn(bodyRows - 1)
+  if (shown > 0) return { shown, hasGaps: false, hasHead: true, hasMore: shown < count }
+  return { shown: 1, hasGaps: false, hasHead: false, hasMore: count > 1 && bodyRows > 1 }
+}
+
+// What a row says beside its verb: the path or the line the full card shows, else what the command does.
+function placeOf(card: Held, room: number) {
+  const found = cardRows(card.plain!, card.report!, PLACE_WIDTH, PLACE_WIDTH).find(row => row.kind === 'path' || row.kind === 'line')
+  if (found?.kind === 'path') return midCut(found.text, room)
+  return cutEnd((found?.text ?? card.plain!.does).trim(), room)
+}
+
+// Several held commands as one list: each row has its own Cancel and Run, and the bottom buttons answer all of them.
+function holdList(elements: CardElements, cards: Held[], fit: Fit, columns: number, handlers: Handlers) {
+  const { Box, Client, Text } = elements
   const width = Math.max(20, columns - 4)
+  const bg = cardFill(THEME.alert)
+  const edge = mix(THEME.bg, THEME.alert, 0.33)
+  const { entry, reasonRows } = cardControls(elements, bg, handlers)
+  const shown = cards.slice(0, fit.shown)
+  const more = cards.length - shown.length
+  const listId = (action: string, of: Held[]) => `${action}:${of.map(card => card.id).join(',')}`
+
+  const buttonCells = asking ? 0 : text.list.cancel.length + text.list.run.length + 2 * 4 + ACTION_GAP
+  const times = shown.map(card => {
+    const limitMs = card.limitMs ?? idleMs
+    return !asking && limitMs > 0 && card.leftMs !== undefined && !card.isStored ? countdownOf(card.leftMs, limitMs) : null
+  })
+  const timeCells = times.some(Boolean) ? TIME_CELLS + ACTION_GAP : 0
+  const room = Math.max(8, width - buttonCells - timeCells - (asking ? 0 : ACTION_GAP))
+  const longest = Math.max(...shown.map(card => [...card.plain!.verb].length))
+  // The verbs share a column; where the places would get too little room, only the verbs show.
+  const verbColumn = Math.min(longest + 2, Math.ceil(room * 0.6))
+  const hasPlace = room - verbColumn >= 8
+  const verbCells = hasPlace ? verbColumn - 2 : room
+
+  const rows = shown.map((card, index) => {
+    const verb = cutEnd(card.plain!.verb, verbCells)
+    const place = hasPlace ? placeOf(card, room - verbColumn) : ''
+    const rowBg = asking?.ids.length === 1 && asking.ids[0] === card.id ? THEME.surface2 : bg
+    const words = (part: string, label: string, idle: string) => {
+      if (asking) return <Text key={part} color={idle}>{label}</Text>
+      const props = { id: listId(LIST_OPEN, [card]), label, isOpen: false, bg: rowBg, idle, tight: true, still, nerd: look.nerd, tip: { glyph: bare(look.glyph.warn), label: cutEnd(card.plain!.verb, 40), text: text.list.tipOpen } } satisfies EntryProps
+      return <Client key={`${LIST_OPEN}-${part}-${card.id}`} module="./entry.tsx" width={entryCells(props)} height={1} props={props} />
+    }
+    const time = times[index]
+    return (
+      <Box key={`list-row-${card.id}`} flexDirection="row" width={width} height={1} backgroundColor={rowBg}>
+        <Box key="verb" width={hasPlace ? verbColumn : room} flexShrink={0}>{words('verb', verb, THEME.alert)}</Box>
+        {hasPlace ? words('place', place, THEME.muted) : null}
+        <Box key="gap" flexGrow={1} />
+        {timeCells > 0 ? <Box key="time" width={TIME_CELLS} flexShrink={0} marginRight={ACTION_GAP} justifyContent="flex-end"><Text key={`list-time-${card.id}`} color={time?.color ?? THEME.muted}>{time?.time ?? ''}</Text></Box> : null}
+        {asking ? null : (
+          <Box key="actions" flexDirection="row" flexShrink={0} columnGap={ACTION_GAP}>
+            {entry(listId(LIST_CANCEL, [card]), text.list.cancel, text.list.tipCancel, bare(look.glyph.close), { key: `${LIST_CANCEL}-${card.id}` })}
+            {entry(listId(LIST_RUN, [card]), text.list.run, text.list.tipRun, bare(look.glyph.go), { key: `${LIST_RUN}-${card.id}`, color: THEME.alert })}
+          </Box>
+        )}
+      </Box>
+    )
+  })
+
+  const runAll = more === 0 ? fill(text.list.runAll, { n: shown.length }) : shown.length === 1 ? text.list.run : fill(text.list.runShown, { n: shown.length })
+  const asked = asking ? cards.filter(card => asking!.ids.includes(card.id)) : []
+  const question = asked.length === 1 ? fill(text.list.whyOne, { what: cutEnd(asked[0]!.plain!.verb, Math.max(8, Math.floor(width / 3))) }) : fill(text.list.whyAll, { n: asked.length })
+  const moreLabel = fill(text.list.more, { n: more })
+  return (
+    <Box key="blast-card" flexDirection="column">
+      <Box key="blast-card-box" flexDirection="column" borderStyle="round" borderColor={edge} backgroundColor={bg} paddingX={1}>
+        {fit.hasHead ? <Text key="list-head" color={THEME.alert} bold>{`${look.glyph.warn} ${plural(cards.length, text.list.head)}`}</Text> : null}
+        {fit.hasGaps ? <Text key="list-gap-top"> </Text> : null}
+        {rows}
+        {/* Once opened, what still does not fit has nowhere to go, so the count is plain words. */}
+        {fit.hasMore ? <Box key="list-more" flexDirection="row" height={1}>{isListOpen || asking ? <Text color={THEME.muted}>{moreLabel}</Text> : entry(LIST_MORE, moreLabel, text.list.tipMore, look.glyph.more)}</Box> : null}
+        {fit.hasGaps ? <Text key="list-gap-bottom"> </Text> : null}
+        {asking ? reasonRows(asking.draft, question) : (
+          <Box key="hold-actions" flexDirection="row" columnGap={ACTION_GAP}>
+            {entry(listId(LIST_CANCEL_ALL, cards), text.list.cancelAll, text.list.tipCancelAll, bare(look.glyph.close), { key: LIST_CANCEL_ALL, hotkey: HOTKEY.cancel })}
+            {entry(listId(LIST_RUN_ALL, shown), runAll, text.list.tipRunAll, bare(look.glyph.go), { key: LIST_RUN_ALL, hotkey: HOTKEY.run, color: THEME.alert })}
+          </Box>
+        )}
+      </Box>
+      {titleEdge({ Box, Text }, look, 'blast-card', '', text.card.title, text.card.titleHint, 0, edge)}
+    </Box>
+  )
+}
+
+// The held command as a card above the pills: what happens in plain words, what it touches, then Cancel, Details and the consequence. Every row fits the band.
+function holdCard(elements: CardElements, state: Held, columns: number, maxRows: number, handlers: Handlers, sessionNote = '', waitingCount = 1) {
+  const { Box, Client, Text } = elements
+  const width = Math.max(20, columns - 4)
+  // The run label says what the command does, so the way back gives up its words first.
+  const backGlyph = marks.glyphs[look.nerd ? 'nerd' : 'safe'].back
+  const backCellsOf = (label: string) => label.length + 4 + ACTION_GAP
+  const backFull = `${backGlyph} ${fill(text.list.back, { n: waitingCount })}`
+  const actionsNeed = text.card.cancel.length + text.card.details.length + state.plain!.run.length + 3 * ACTION_EXTRA + 2 * ACTION_GAP
+  const backLabel = width - backCellsOf(backFull) >= actionsNeed ? backFull : `${backGlyph} ${waitingCount}`
+  const actWidth = waitingCount > 1 ? width - backCellsOf(backLabel) : width
   // The card's rows are what is left after its border, its action row and the pill row below.
   const isAsking = state.isAsking === true
   // While the person types a reason, the field and its hint replace the action row, one row more.
@@ -703,19 +893,19 @@ function holdCard({ Box, Button, Client, Input, Text }: Elements & { Button: (pr
   const moreLabel = isOpen ? text.card.showLess : text.card.showAll
   const moreWidth = [...moreLabel].length + 4
   const reserve = moreWidth + ACTION_GAP
-  const fitsBeside = (labels: ReturnType<typeof actionLabels>) => labels.cancel.length + labels.details.length + labels.run.length + 3 * ACTION_EXTRA + 2 * ACTION_GAP + reserve <= width
+  const fitsBeside = (labels: ReturnType<typeof actionLabels>) => labels.cancel.length + labels.details.length + labels.run.length + 3 * ACTION_EXTRA + 2 * ACTION_GAP + reserve <= actWidth
   // The run label says what the command does, so the control never shortens it: it sits beside the actions only where they keep their full labels.
-  const beside = actionLabels(state.plain!, width)
+  const beside = actionLabels(state.plain!, actWidth)
   const isBeside = fitsBeside(beside)
   const ownRowBody = Math.max(1, bodyRows - 1)
   const hasControl = !isAsking && canOpenDoes(state.plain!, state.report!, width, isBeside ? bodyRows : ownRowBody)
   const rows = cardRows(state.plain!, state.report!, width, hasControl && !isBeside ? ownRowBody : bodyRows, isOpen)
-  const labels = hasControl && isBeside ? beside : actionLabels(state.plain!, width)
+  const labels = beside
   const actionsWidth = labels.cancel.length + labels.details.length + labels.run.length + 3 * ACTION_EXTRA + 2 * ACTION_GAP
-  const isShimmering = state.isDescribing === true && !hasControl && actionsWidth + ACTION_GAP + text.card.explaining.length + 4 <= width
+  const isShimmering = state.isDescribing === true && !hasControl && actionsWidth + ACTION_GAP + text.card.explaining.length + 4 <= actWidth
   // The session count comes last on the row and is the first thing dropped: the actions and the toggle keep their room.
   const countWidth = [...sessionNote].length
-  const showCount = sessionNote !== '' && !isShimmering && actionsWidth + (hasControl && isBeside ? moreWidth + ACTION_GAP : 0) + ACTION_GAP + countWidth <= width
+  const showCount = sessionNote !== '' && !isShimmering && actionsWidth + (hasControl && isBeside ? moreWidth + ACTION_GAP : 0) + ACTION_GAP + countWidth <= actWidth
   const body = rows.map((row, index) => {
     const key = `hold-row-${index}`
     if (row.kind === 'head') return <Text key={key} color={THEME.alert} bold>{`${look.glyph.warn} ${row.text}`}</Text>
@@ -748,53 +938,27 @@ function holdCard({ Box, Button, Client, Input, Text }: Elements & { Button: (pr
     if (row.kind === 'line') return <Text key={key} color={THEME.alert}>{figures(Text, row.text, key)}</Text>
     return <Text key={key} color={THEME.muted}>{row.text}</Text>
   })
-  const fill = cardFill(THEME.alert)
+  const bg = cardFill(THEME.alert)
+  const { entry, reasonRows } = cardControls(elements, bg, handlers)
   // The one card that holds a risky command keeps an alert-tinted edge, the user's pick over the standard's neutral border.
   const edge = mix(THEME.bg, THEME.alert, 0.33)
   const moreGlyph = isOpen ? look.glyph.less : look.glyph.more
   const moreControl = (
-    <Client key={DOES_MORE} module="./entry.tsx" width={moreWidth} height={1} props={{ id: DOES_MORE, label: moreLabel, lead: moreGlyph, leadColor: THEME.accent, isOpen: false, bg: fill, idle: THEME.muted, still, nerd: look.nerd, tip: { glyph: moreGlyph, label: moreLabel, text: isOpen ? text.tips.showLess : text.tips.showAll } } satisfies EntryProps} />
-  )
-  // The entry draws the action; a Button nobody sees carries its digit, since only a Button takes a hotkey and a visible one inverts under the pointer.
-  const entry = (id: string, label: string, hotkey: string, tipLabel: string, tipBody: string, tipGlyph: string, color?: string) => (
-    <Box key={`${id}-pad`} flexDirection="row">
-      {pill({ Box, Text }, look.nerd, THEME.surface3, <Client key={id} module="./entry.tsx" height={1} props={{ id, label, isOpen: true, bg: THEME.surface3, keycap: hotkey, nerd: look.nerd, tip: { glyph: tipGlyph, label: tipLabel, text: tipBody }, ...(color ? { color } : {}), still }} />, `${id}-pill`, fill)}
-      <Box key={`${id}-key`} width={0} height={0} overflow="hidden">
-        <Button key={`${id}-hotkey`} label={label} hotkey={hotkey} plain onPress={() => onKey(id)} />
-      </Box>
-    </Box>
-  )
-
-  const hint = (id: string, key: string, label: string, tipBody: string) => {
-    const props = { id, label, isOpen: false, bg: fill, keycap: key, idle: THEME.muted, still, nerd: look.nerd, tip: { glyph: key, label, text: tipBody } } satisfies EntryProps
-    return <Client key={id} module="./entry.tsx" width={entryCells(props)} height={1} props={props} />
-  }
-  const isEmpty = (state.draft ?? '').trim() === ''
-  const sendLabel = isEmpty ? text.reason.skip : text.reason.send
-  const reasonRows = (
-    <Box key="hold-reason" flexDirection="column">
-      <Box key="hold-reason-field" backgroundColor={THEME.surface3} paddingX={1}>
-        <Input key={REASON_FIELD} placeholder={text.reason.placeholder} value={state.draft ?? ''} submitLabel={sendLabel} autoFocus onInput={onInput} onSubmit={onSubmit} />
-      </Box>
-      <Box key="hold-reason-hint" flexDirection="row" columnGap={1}>
-        {hint(REASON_SEND, text.reason.enter, sendLabel, isEmpty ? text.tips.reasonSkip : text.tips.reasonSend)}
-        <Text key="hold-reason-sep" color={style.colors.pills.separator}>{MARK.sep}</Text>
-        {hint(REASON_BACK, text.reason.esc, text.reason.back, text.tips.reasonBack)}
-      </Box>
-    </Box>
+    <Client key={DOES_MORE} module="./entry.tsx" width={moreWidth} height={1} props={{ id: DOES_MORE, label: moreLabel, lead: moreGlyph, leadColor: THEME.accent, isOpen: false, bg, idle: THEME.muted, still, nerd: look.nerd, tip: { glyph: moreGlyph, label: moreLabel, text: isOpen ? text.tips.showLess : text.tips.showAll } } satisfies EntryProps} />
   )
   const card = isAsking ? (
-    <Box key="blast-card-box" flexDirection="column" borderStyle="round" borderColor={edge} backgroundColor={fill} paddingX={1}>
+    <Box key="blast-card-box" flexDirection="column" borderStyle="round" borderColor={edge} backgroundColor={bg} paddingX={1}>
       {body}
-      {reasonRows}
+      {reasonRows(state.draft)}
     </Box>
   ) : (
-    <Box key="blast-card-box" flexDirection="column" borderStyle="round" borderColor={edge} backgroundColor={fill} paddingX={1}>
+    <Box key="blast-card-box" flexDirection="column" borderStyle="round" borderColor={edge} backgroundColor={bg} paddingX={1}>
       {body}
       <Box key="hold-actions" flexDirection="row" columnGap={ACTION_GAP}>
-        {entry('blast-cancel', labels.cancel, HOTKEY.cancel, labels.cancel, text.tips.cancel, bare(look.glyph.close))}
-        {entry('blast-details', labels.details, HOTKEY.details, labels.details, text.tips.details, bare(look.glyph.mark.shell ?? ''))}
-        {entry('blast-run', labels.run, HOTKEY.run, labels.run, text.tips.run, bare(look.glyph.go), THEME.alert)}
+        {waitingCount > 1 ? entry(LIST_BACK, backLabel, text.list.tipBack, backGlyph) : null}
+        {entry('blast-cancel', labels.cancel, text.tips.cancel, bare(look.glyph.close), { hotkey: HOTKEY.cancel })}
+        {entry('blast-details', labels.details, text.tips.details, bare(look.glyph.mark.shell ?? ''), { hotkey: HOTKEY.details })}
+        {entry('blast-run', labels.run, text.tips.run, bare(look.glyph.go), { hotkey: HOTKEY.run, color: THEME.alert })}
         {(hasControl && isBeside) || showCount ? (
           <Box key="hold-more-row" flexGrow={1} flexDirection="row" justifyContent="flex-end" columnGap={ACTION_GAP}>
             {hasControl && isBeside ? moreControl : null}
@@ -804,7 +968,7 @@ function holdCard({ Box, Button, Client, Input, Text }: Elements & { Button: (pr
         {/* While Haiku writes the plain words, a shimmer on the right says they are coming; only where the row has room. */}
         {isShimmering ? (
           <Box key="hold-explaining-row" flexGrow={1} justifyContent="flex-end">
-            <Client key="hold-explaining" module="./entry.tsx" height={1} props={{ id: 'hold-explaining', label: text.card.explaining, isOpen: false, bg: fill, isBusy: true, spinner: true, still }} />
+            <Client key="hold-explaining" module="./entry.tsx" height={1} props={{ id: 'hold-explaining', label: text.card.explaining, isOpen: false, bg, isBusy: true, spinner: true, still }} />
           </Box>
         ) : null}
       </Box>
@@ -844,7 +1008,7 @@ const quietNote = (chips: Waiting[]) => (isAllRun(chips) ? text.waiting.approved
 function waitChip({ Box, Client, Text }: Pick<Elements, 'Box' | 'Client' | 'Text'>, mode: 'full' | 'count', open: Waiting[]) {
   const count = open.length
   const label = fill(count === 1 ? text.waiting.approve.one : text.waiting.approve.many, { n: count })
-  const tip = { glyph: bare(look.glyph.warn), label, text: fill(text.waiting.tip, { command: oneLine(open[0]!.held.command) }) }
+  const tip = { glyph: bare(look.glyph.warn), label, text: count === 1 ? fill(text.waiting.tip, { command: oneLine(open[0]!.held.command) }) : fill(text.waiting.tipMany, { n: count }) }
   const tone = { color: THEME.onSurface, lead: look.glyph.warn, leadColor: THEME.alert }
   const props = { id: WAIT_CHIP, label: mode === 'full' ? label : String(count), isOpen: true, bg: THEME.surface3, ...tone, nerd: look.nerd, still, tip, ...(mode === 'full' ? { compact: false } : {}) } satisfies EntryProps
   return pill({ Box, Text }, look.nerd, THEME.surface3, <Client key={WAIT_CHIP} module="./entry.tsx" height={1} props={props} />, `${WAIT_CHIP}-pill`)
@@ -866,10 +1030,90 @@ function touch(card: Held, now: number) {
   if (limitMs > 0) card.leftMs = limitMs
 }
 
+// True while a command of a running call is in the queue.
+let isSignalled = false
+function signalLive($: EngineInterface) {
+  const isLive = queue.some(card => !card.isStored)
+  if (isLive === isSignalled) return
+  isSignalled = isLive
+  signalHolding($, isLive)
+}
+
+// Takes commands off the screen, and the Details pane with the one it describes.
+async function leave($: EngineInterface, cards: Held[]) {
+  if (!cards.some(card => queue.includes(card))) return
+  const was = held
+  queue = queue.filter(card => !cards.includes(card))
+  refocus()
+  hovered = null
+  signalLive($)
+  wake()
+  $.ui.invalidate('ui.render')
+  if (queue.length > 0) shiftedAt = await $.clock.now()
+  if (was !== held) await closeDetails($)
+}
+
+// One answer for every card given: a live one ends its hold, a stored one keeps it for Claude's next identical call.
+async function settleCards($: EngineInterface, cards: Held[], decision: 'run' | 'cancel', reason = '') {
+  const due = cards.filter(card => card.decision === null && queue.includes(card))
+  const live = due.filter(card => !card.isStored)
+  const approved: string[] = []
+  for (const card of due) {
+    card.decision = decision
+    card.isQuiet = card !== live[0]
+    if (reason) card.reason = reason
+    const entry = card.isStored ? waiting.get(keyOf(card.command)) : undefined
+    if (!entry) continue
+    entry.answer = { decision, ...(reason ? { reason } : {}) }
+    if (decision === 'run') approved.push(card.command.trimEnd())
+  }
+  // The answers are stored before the cards leave: a call that waits for one reads it at once.
+  const kept = due.length > live.length ? keepWaiting($) : undefined
+  await leave($, due)
+  await kept
+  // The full commands, because a stored answer matches only that exact text.
+  if (approved.length === 1) tell($, fill(text.waiting.nudge, { command: approved[0]! }))
+  if (approved.length > 1) tell($, fill(text.waiting.nudgeMany, { n: approved.length, commands: approved.map(command => `\`\`\`\n${command}\n\`\`\``).join('\n\n') }))
+}
+
+// A control of the list: it acts only on the commands it was drawn with that still wait.
+async function chooseFromList($: EngineInterface, action: string, ids: string, now: number) {
+  const drawn = ids.split(',').map(Number)
+  const cards = queue.filter(card => drawn.includes(card.id))
+  if (held || asking || cards.length === 0) return
+  if (action === LIST_OPEN) {
+    opened = cards[0]!
+    touch(opened, now)
+    refocus()
+  }
+  if (action === LIST_CANCEL || action === LIST_CANCEL_ALL) {
+    asking = { ids: cards.map(card => card.id), draft: '' }
+    for (const card of cards) touch(card, now)
+  }
+  if (action === LIST_RUN && now - shiftedAt >= SETTLE_MS) await settleCards($, cards, 'run')
+  if (action === LIST_RUN_ALL) await settleCards($, cards.filter(card => now - card.joinedAt >= SETTLE_MS), 'run')
+  $.ui.invalidate('ui.render')
+}
+
 // A card action, from a click on its entry or its digit typed into the empty prompt.
 async function choose($: EngineInterface, id: string) {
   const now = await $.clock.now()
-  if (!held || held.decision !== null) return
+  const [action = '', ids = ''] = id.split(':')
+  if (ids) return chooseFromList($, action, ids, now)
+  if (asking) {
+    if (id === REASON_SEND) await sendReason($, asking.draft)
+    if (id === REASON_BACK) {
+      asking = null
+      refocus()
+    }
+    $.ui.invalidate('ui.render')
+    return
+  }
+  if (id === LIST_MORE && !held) isListOpen = true
+  if (!held || held.decision !== null) {
+    $.ui.invalidate('ui.render')
+    return
+  }
   touch(held, now)
   if (held.isAsking) {
     if (id === REASON_SEND) await sendReason($, held.draft ?? '')
@@ -880,33 +1124,22 @@ async function choose($: EngineInterface, id: string) {
     $.ui.invalidate('ui.render')
     return
   }
-  if (id === 'blast-run') {
-    held.decision = 'run'
-    wake()
+  if (id === LIST_BACK) {
+    opened = null
+    refocus()
+    await closeDetails($)
   }
+  if (id === 'blast-run' && now - shiftedAt >= SETTLE_MS) await settleCards($, [held!], 'run')
   // Cancel asks why first; Enter on the field, empty or not, ends the hold.
-  if (id === 'blast-cancel') held.isAsking = true
-  if (id === 'blast-details') await toggleList($)
-  await keepStored($)
-  $.ui.invalidate('ui.render')
-}
-
-// A card reopened from the chip has no call waiting on it: its answer goes to the stored entry, and the card closes.
-async function keepStored($: EngineInterface) {
-  const card = held
-  if (!card?.isStored || card.decision === null) return
-  const entry = waiting.get(keyOf(card.command))
-  if (entry) entry.answer = { decision: card.decision === 'run' ? 'run' : 'cancel', ...(card.reason ? { reason: card.reason } : {}) }
-  await keepWaiting($)
-  // It carries the full command because the stored answer matches only that exact text.
-  if (entry && card.decision === 'run') tell($, fill(text.waiting.nudge, { command: card.command.trimEnd() }))
-  held = null
-  wake()
-  hovered = null
-  if (await isPaneOpen($, LIST_PANE).catch(() => false)) {
-    await $.ui.close({ id: LIST_PANE }).catch(() => undefined)
-    await $.state.set({ plugin: 'mod-blast-radius', key: 'pane' }, false).catch(() => undefined)
+  if (id === 'blast-cancel') {
+    opened = held
+    held!.isAsking = true
   }
+  if (id === 'blast-details') {
+    opened = held
+    await toggleList($)
+  }
+  $.ui.invalidate('ui.render')
 }
 
 // A plugin's prompt waits for the session to be idle, so during a main turn the text rides on its next tool result instead; a turn that ends first sends it as a prompt.
@@ -917,21 +1150,22 @@ function tell($: EngineInterface, message: string) {
 }
 
 async function sendReason($: EngineInterface, value: string) {
-  const now = await $.clock.now()
-  if (!held || held.decision !== null || !held.isAsking) return
-  touch(held, now)
-  held.reason = cleanReason(value)
-  held.decision = 'cancel'
-  wake()
-  await keepStored($)
-  $.ui.invalidate('ui.render')
+  if (asking) {
+    const { ids } = asking
+    asking = null
+    await settleCards($, queue.filter(card => ids.includes(card.id)), 'cancel', cleanReason(value))
+  } else if (held?.isAsking) await settleCards($, [held], 'cancel', cleanReason(value))
 }
 
 async function typeReason($: EngineInterface, value: string) {
   const now = await $.clock.now()
-  if (!held?.isAsking) return
-  touch(held, now)
-  held.draft = value
+  if (asking) {
+    for (const card of queue) if (asking.ids.includes(card.id)) touch(card, now)
+    asking.draft = value
+  } else if (held?.isAsking) {
+    touch(held, now)
+    held.draft = value
+  } else return
   $.ui.invalidate('ui.render')
 }
 
@@ -960,22 +1194,18 @@ const idleOf = (value: unknown) => {
   return minutes > 0 ? minutes * 60000 : 0
 }
 
+// Other band mods can read this to step aside while the card is up. Sent in order and never awaited: a mod may start a process on it, which would hold back the card or the answer.
+let lastSignal: Promise<unknown> = Promise.resolve()
+function signalHolding($: EngineInterface, isHolding: boolean) {
+  lastSignal = lastSignal.then(() => $.state.set({ plugin: 'mod-blast-radius', key: 'holding' }, isHolding)).catch(() => undefined)
+}
+
 // Judged risky: everything from here to the verdict fails closed. Returns 'run' or a deny. `limitMs` and `idleDeny` replace the Idle timeout setting and its deny.
 async function holdRisky($: EngineInterface, next:{ signal: AbortSignal }, risk: Risk, command: string, limitMs = idleMs, idleDeny = fill(text.deny.idle, { minutes: idleMs / 60000 })): Promise<'run' | { deny: string }> {
   // Without a surface that draws, nothing could answer a hold: tool.check puts the call to the permission system instead.
   if (!(await canDraw($))) return 'run'
 
-  // `held` is claimed with no await between the check and the claim, so two waiting calls cannot both pass.
-  while (held !== null) {
-    if (next.signal.aborted) return { deny: fill(text.deny.held, { why: refusal('interrupted') }) }
-    try {
-      await pauseOrWake($)
-    } catch {
-      return { deny: fill(text.deny.held, { why: refusal('error') }) }
-    }
-  }
-  const mine: Held = { command, risk, report: null, plain: null, decision: null, limitMs }
-  held = mine
+  const mine: Held = { id: ++lastId, joinedAt: 0, command, risk, report: null, plain: null, decision: null, limitMs }
   pauseAt = 0
   let isSilent = false
   let failure = ''
@@ -987,17 +1217,21 @@ async function holdRisky($: EngineInterface, next:{ signal: AbortSignal }, risk:
       isSilent = true
       mine.decision = 'run'
     } else {
-      // Other band mods can read this to step aside while the card is up.
-      await $.state.set({ plugin: 'mod-blast-radius', key: 'holding' }, true)
       if (limitMs > 0) mine.leftMs = limitMs
+      mine.joinedAt = await $.clock.now()
+      if (queue.length > 0) shiftedAt = mine.joinedAt
+      queue = [...queue, mine]
+      refocus()
+      $.ui.invalidate('ui.render')
+      signalLive($)
       $.clock.after(0, () => describe($, mine).catch(() => undefined))
       // Fire and forget: a refused notification must never touch the hold.
       void Promise.resolve().then(() => $.ui.notify(fill(text.ui.notifyHeld, { command: oneLine(command) }), { title: text.ui.notifyTitle })).catch(() => undefined)
-      $.ui.invalidate('ui.render')
       // The hold stays until the person answers or the turn is interrupted; with an idle timeout set, it also ends once nobody used the card for that long.
-      const shownAt = await $.clock.now()
       while (mine.decision === null) {
-        const left = limitMs - ((await $.clock.now()) - (mine.touchedAt ?? shownAt))
+        const at = await $.clock.now()
+        if (undrawn.has(mine.id)) touch(mine, at)
+        const left = limitMs - (at - (mine.touchedAt ?? mine.joinedAt))
         if (next.signal.aborted) mine.decision = 'interrupted'
         else if (limitMs > 0 && left <= 0) mine.decision = 'idle'
         else {
@@ -1015,19 +1249,11 @@ async function holdRisky($: EngineInterface, next:{ signal: AbortSignal }, risk:
     mine.decision = 'error'
     failure = error instanceof Error ? error.message : String(error)
   } finally {
-    if (held === mine) held = null
-    wake()
-    hovered = null
-    await $.state.set({ plugin: 'mod-blast-radius', key: 'holding' }, false).catch(() => undefined)
-    if (await isPaneOpen($, LIST_PANE).catch(() => false)) {
-      await $.ui.close({ id: LIST_PANE }).catch(() => undefined)
-      await $.state.set({ plugin: 'mod-blast-radius', key: 'pane' }, false).catch(() => undefined)
-    }
-    $.ui.invalidate('ui.render')
+    await leave($, [mine]).catch(() => undefined)
   }
 
   if (mine.decision === 'run') {
-    if (!isSilent) toast($, text.ui.running)
+    if (!isSilent && !mine.isQuiet) toast($, text.ui.running)
     return 'run'
   }
   if (mine.decision === 'idle') {
@@ -1047,7 +1273,7 @@ async function holdRisky($: EngineInterface, next:{ signal: AbortSignal }, risk:
 
 // Claude asks again for a command whose card timed out: the answer stored for that exact text applies, once. No answer means a fresh card.
 async function useStored($: EngineInterface, next: { signal: AbortSignal }, command: string): Promise<'run' | { deny: string } | null> {
-  while (held?.isStored && keyOf(held.command) === keyOf(command)) {
+  while (queue.some(card => card.isStored && keyOf(card.command) === keyOf(command))) {
     if (next.signal.aborted) return { deny: fill(text.deny.held, { why: refusal('interrupted') }) }
     try {
       await pauseOrWake($)
@@ -1071,22 +1297,26 @@ async function useStored($: EngineInterface, next: { signal: AbortSignal }, comm
   return { deny: fill(text.deny.heldWhy, { why, reason: entry.held.risk.reason, summary: entry.held.report?.summary ?? entry.held.risk.label }) }
 }
 
-// Reopens the oldest waiting command's card; its Cancel, Details and Run work as on a live hold, and the answer is kept for Claude's next identical call.
+// Brings every unanswered command back beside the live ones; its controls work as on a live hold, and the answer is kept for Claude's next identical call.
 async function reopenWaiting($: EngineInterface) {
   const now = await $.clock.now()
   await loadWaiting($)
-  const entry = [...waiting.values()].find(each => !each.answer)
-  if (!entry) {
+  const unanswered = [...waiting.values()].filter(each => !each.answer)
+  if (unanswered.length === 0) {
     if (waiting.size > 0) toast($, quietNote([...waiting.values()]))
     return
   }
-  if (held) {
-    toast($, text.waiting.busy)
-    return
+  for (const entry of unanswered) {
+    if (queue.some(card => card.isStored && keyOf(card.command) === keyOf(entry.held.command))) continue
+    const { isAsking, draft, reason, ...rest } = entry.held
+    queue = [...queue, { ...rest, id: ++lastId, joinedAt: Number.NEGATIVE_INFINITY, decision: null, isStored: true, isDescribing: false, touchedAt: now }]
   }
-  const { isAsking, draft, reason, ...rest } = entry.held
-  held = { ...rest, decision: null, isStored: true, isDescribing: false, touchedAt: now }
+  // The chip opens the list, unless a reason is being typed on the full card.
+  if (!held?.isAsking) opened = null
+  const was = held
+  refocus()
   $.ui.invalidate('ui.render')
+  if (was !== held) await closeDetails($)
 }
 
 // Checks that failed, by message: a burst of commands toasts each distinct failure once.
@@ -1201,7 +1431,7 @@ async function passAway($: EngineInterface, next: { signal: AbortSignal }, risk:
   if (await canDraw($)) return holdRisky($, next, floor, command, AFK_CARD_MS, deny)
   try {
     const report = await measure(ioOf($), floor)
-    waiting.set(keyOf(command), { held: { command, risk: floor, report, plain: plainFor(floor, report), decision: 'idle' }, answer: null })
+    waiting.set(keyOf(command), { held: { id: ++lastId, joinedAt: 0, command, risk: floor, report, plain: plainFor(floor, report), decision: 'idle' }, answer: null })
     await keepWaiting($)
   } catch {
     // With no report the card could not draw, so the command is only refused.
@@ -1302,11 +1532,13 @@ function guardFailed($: EngineInterface, e: any, next: any) {
   const command = String(e.command ?? '')
   const deny = refusalOf(next, isFailClosed, undecided.delete(command))
   if (deny === null) return next(e)
-  // The hold may never wake to take its card down, and the next command would wait behind it.
-  if (held && keyOf(held.command) === keyOf(command)) held = null
-  wake()
-  $.ui.invalidate('ui.render')
+  // The hold may never wake to take its card down, and a click on it would answer nothing.
+  const mine = queue.find(card => !card.isStored && keyOf(card.command) === keyOf(command))
   // Not awaited: this handler has a second to answer, or the command runs after all.
+  if (mine) {
+    mine.decision = 'interrupted'
+    void leave($, [mine]).catch(() => undefined)
+  }
   void noteCheck($, e, 'denied')
   return { deny }
 }
@@ -1319,7 +1551,7 @@ export const register: Register = (on, options) => {
     const own = ownToasts.indexOf(e.text)
     if (own >= 0) ownToasts.splice(own, 1)
     // Another mod's toast stays its own to draw, unless the hold card is covering the band where it would show.
-    const isCardUp = held !== null && held.decision === null
+    const isCardUp = queue.length > 0
     if (own < 0 && !isCardUp) return next(e)
     const id = toasts.add(e.text)
     $.ui.invalidate('ui.render')
@@ -1396,7 +1628,8 @@ export const register: Register = (on, options) => {
     // Unload is this mod alone going off: the session goes on, and its list with it.
     if (e.reason !== 'unload') await keepWaiting($)
     toTell = []
-    if (held?.isStored) held = null
+    queue = queue.filter(card => !card.isStored)
+    refocus()
     $.ui.invalidate('ui.render')
     return next(e)
   })
@@ -1615,6 +1848,7 @@ export const register: Register = (on, options) => {
     if (message?.type === 'menu-entry') await choose($, message.id)
     // The Details pane's expand control only changes how much of the command it draws; the card's Run and Cancel never read it.
     if (message?.type === 'menu-entry' && message.id === DOES_MORE && held) {
+      opened = held
       held.isDoesOpen = !held.isDoesOpen
       $.ui.invalidate('ui.render')
     }
@@ -1654,30 +1888,36 @@ export const register: Register = (on, options) => {
       const full = draw(labels === 'never' ? 'count' : 'full')
       return labels !== 'never' && isChipCut(full) ? draw('count') : full
     }
-    // The hold can end while next(e) is awaited, which nulls `held`; this render draws the card it started with.
-    const shown = held
-    if (!shown || !shown.report || !shown.plain || shown.decision !== null) {
+    // A hold can end while next(e) is awaited, so this render draws the cards it started with.
+    const [shown, cards] = [held, queue]
+    if (cards.length === 0) {
+      undrawn = new Set()
       if (toasts.items.length === 0 && chips.length === 0 && !hasAfk) return next(e)
       const others = await next(e)
       const { group, row, rest, tip } = splitRow(others)
-      const cards = toastCards({ Box, Client, Text }, toasts, look, text.tipToast)
-      if (chips.length > 0 || hasAfk) return drawRow(group, row, [...cards, ...rest], hovered?.id && hovered !== bandExpired ? tipLine({ Box, Text }, tipText(hovered)) : tip)
-      if (group.length > 0 || row.length > 0) return pillRow({ Box, Client, Text }, look.nerd, group, row, [...cards, ...rest], tip, e.props.bodyColumns)
+      const said = toastCards({ Box, Client, Text }, toasts, look, text.tipToast)
+      if (chips.length > 0 || hasAfk) return drawRow(group, row, [...said, ...rest], hovered?.id && hovered !== bandExpired ? tipLine({ Box, Text }, tipText(hovered)) : tip)
+      if (group.length > 0 || row.length > 0) return pillRow({ Box, Client, Text }, look.nerd, group, row, [...said, ...rest], tip, e.props.bodyColumns)
       return (
         <Box key="toasts-blast" flexDirection="column">
-          {cards}
+          {said}
           {others}
         </Box>
       )
     }
     const { group, row, tip: menuTip } = splitRow(await next(e))
-    const cards = toastCards({ Box, Client, Text }, toasts, look, text.tipToast)
+    const said = toastCards({ Box, Client, Text }, toasts, look, text.tipToast)
     const tip = hovered?.id && hovered !== bandExpired ? tipLine({ Box, Text }, tipText(hovered)) : menuTip
 
     // While a call is held only the card and the pill row draw, so other rows cannot fill the band and cut the card off.
-    const card = holdCard({ Box, Button, Client, Input, Text }, shown, e.props.bodyColumns, e.props.maxRows, id => choose($, id), value => typeReason($, value), value => sendReason($, value), sessionCount(checks))
+    const elements = { Box, Button, Client, Input, Text }
+    const handlers: Handlers = { onKey: id => choose($, id), onInput: value => typeReason($, value), onSubmit: value => sendReason($, value) }
+    const fit = listFit(cards.length, e.props.maxRows)
+    const inView = shown ? [shown] : cards.slice(0, fit.shown)
+    undrawn = new Set(cards.filter(each => !inView.includes(each)).map(each => each.id))
+    const card = shown ? holdCard(elements, shown, e.props.bodyColumns, e.props.maxRows, handlers, sessionCount(checks), cards.length) : holdList(elements, cards, fit, e.props.bodyColumns, handlers)
     const exclusive = <Box key="band-exclusive" display="none" />
-    if (chips.length > 0 || hasAfk) return drawRow(group, row, [...cards, card, exclusive], tip)
-    return pillRow({ Box, Client, Text }, look.nerd, group, row, [...cards, card, exclusive], tip, e.props.bodyColumns)
+    if (chips.length > 0 || hasAfk) return drawRow(group, row, [...said, card, exclusive], tip)
+    return pillRow({ Box, Client, Text }, look.nerd, group, row, [...said, card, exclusive], tip, e.props.bodyColumns)
   })
 }

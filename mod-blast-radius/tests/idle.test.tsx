@@ -23,7 +23,7 @@ const asGiven = (path: string) => path.replace(/\\/g, '/').replace(/^.*?(?=[A-Za
 // Everything the engine would answer; `labels` is mod-menu's pill-label mode.
 function world(on: (event: string, handler: (...args: any[]) => unknown) => void, labels?: string, verdict = 'allow', host = false, waiting?: unknown) {
   // `waiting` is the mod's own list in $.state, as a reload finds it.
-  const seen = { ran: 0, argv: [] as string[], sent: [] as string[], isOsLost: false, isWaitLost: false, waiting }
+  const seen = { ran: 0, argv: [] as string[], sent: [] as string[], isOsLost: false, isWaitLost: false, pauseMs: 5, waiting }
   const clock = mock.clock(on as never)
   on('prompt.submit', (_$: unknown, e: { text: string }) => {
     seen.sent.push(e.text)
@@ -51,7 +51,7 @@ function world(on: (event: string, handler: (...args: any[]) => unknown) => void
   on('process.run', async (_$: unknown, e: { argv: string[] }) => {
     seen.argv.push(e.argv.join(' '))
     if (e.argv[0] === 'git') return { value: { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository' } }
-    await sleep(5)
+    await sleep(seen.pauseMs)
     if (seen.isWaitLost) throw new Error('spawn failed')
     return { value: { exitCode: 0, stdout: '', stderr: '' } }
   })
@@ -422,7 +422,8 @@ test('the chip counts only the unanswered commands', { options: { idle: '10 min'
   const band = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
   expect(await wordsOf(band, 'blast-wait')).toBe(' ! Approve 2 commands ')
   await click(band, 'blast-wait')
-  await click(band, 'blast-run')
+  await band.redraw()
+  await click(band, `blast-row-run-${(await rowKeys(band))[0]}`)
   await band.redraw()
   expect(await wordsOf(band, 'blast-wait')).toBe(' ! Approve 1 command ')
   await band.unmount()
@@ -453,9 +454,8 @@ test('several answered Runs count in the AFK pill', { options: { idle: '10 min',
   await timeOut($, clock, seen, 'rm -rf build/a.js')
   const band = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
   await click(band, 'blast-wait')
-  await click(band, 'blast-run')
-  await click(band, 'blast-wait')
-  await click(band, 'blast-run')
+  await band.redraw()
+  await click(band, 'blast-all-run')
   await band.redraw()
   expect(await band.find({ key: 'blast-wait' })).toBeUndefined()
   expect(await wordsOf(band, 'blast-afk')).toContain(' ◷2')
@@ -469,7 +469,8 @@ test('with one answered and one open, the Approve chip stays and the AFK pill co
   await timeOut($, clock, seen, 'rm -rf build/a.js')
   const band = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
   await click(band, 'blast-wait')
-  await click(band, 'blast-run')
+  await band.redraw()
+  await click(band, `blast-row-run-${(await rowKeys(band))[0]}`)
   await band.redraw()
   expect(await wordsOf(band, 'blast-wait')).toBe(' ! Approve 1 command ')
   expect(await wordsOf(band, 'blast-afk')).toContain(' ◷1')
@@ -602,17 +603,103 @@ test('the retry applies the stored Run at once and the chip is gone', IDLE, asyn
   await band.unmount()
 })
 
-test('a chip click while another card is up toasts and changes nothing', IDLE, async ($, on) => {
+const rowKeys = async (band: any) => {
+  const found: number[] = []
+  for (let id = 1; id < 40; id++) if (await band.find({ key: `blast-row-run-${id}` })) found.push(id)
+  return found
+}
+
+test('a chip click while another card is up joins both in one list; Run all runs the live one and nudges for the other', IDLE, async ($, on) => {
   const { seen, clock } = world(on)
   await timeOut($, clock, seen)
   seen.argv.length = 0
   const call = $.tool.call({ tool: 'Bash', command: 'rm -rf build/b.js' })
   await holding(seen)
+  await clock.advance(SECOND)
   const band = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
   await click(band, 'blast-wait')
-  expect(await textOf(band, new RegExp(text.waiting.busy))).toBeDefined()
-  await click(band, 'blast-run')
+  await band.redraw()
+  expect((await rowKeys(band)).length).toBe(2)
+  // A second click on the chip adds nothing.
+  await click(band, 'blast-wait')
+  await band.redraw()
+  expect((await rowKeys(band)).length).toBe(2)
+  await click(band, 'blast-all-run')
   await call
+  await sleep(20)
+  expect(seen.ran).toBe(1)
+  expect(seen.sent).toEqual([nudgeFor(COMMAND)])
+  await band.unmount()
+})
+
+test('one chip click opens every waiting command; Run all sends one nudge with each, and each then runs once', IDLE, async ($, on) => {
+  const { seen, clock } = world(on)
+  const commands = [COMMAND, 'rm -rf build/a.js']
+  for (const command of commands) {
+    seen.argv.length = 0
+    await timeOut($, clock, seen, command)
+  }
+  const band = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
+  await click(band, 'blast-wait')
+  await band.redraw()
+  expect(await labelOf(band, 'blast-all-run')).toBe(' Run all 2 ')
+  await click(band, 'blast-all-run')
+  await sleep(20)
+  expect(seen.sent.length).toBe(1)
+  for (const command of commands) expect(seen.sent[0]).toContain(`\`\`\`\n${command}\n\`\`\``)
+  for (const command of commands) await $.tool.call({ tool: 'Bash', command })
+  expect(seen.ran).toBe(2)
+  await band.unmount()
+})
+
+test('each row counts its own time, and one that runs out leaves the other', IDLE, async ($, on) => {
+  const { seen, clock } = world(on)
+  const first = $.tool.call({ tool: 'Bash', command: COMMAND })
+  await holding(seen)
+  await settle(clock, 4 * MINUTE)
+  const second = $.tool.call({ tool: 'Bash', command: 'rm -rf build/a.js' })
+  const band = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
+  for (let tries = 0; tries < 200 && (await rowKeys(band)).length < 2; tries++) {
+    await sleep(10)
+    await band.redraw()
+  }
+  const times = ((await band.findAll({ type: 'Text', text: /^(\d+ min|\d+ s)$/ })) as { text: string }[]).map(each => each.text)
+  expect(times).toEqual(['6 min', '10 min'])
+  await settle(clock, 6 * MINUTE)
+  expect(((await first) as { deny: string }).deny).toMatch(/did not answer for 10 minutes/)
+  await band.redraw()
+  expect(await rowKeys(band)).toEqual([])
+  await clock.advance(SECOND)
+  await click(band, 'blast-run')
+  await second
+  expect(seen.ran).toBe(1)
+  await band.unmount()
+})
+
+test('a command below the fold loses no time until it is drawn', IDLE, async ($, on) => {
+  const { seen, clock } = world(on)
+  // Six waits at the usual pace keep the engine too busy to finish in time.
+  seen.pauseMs = 40
+  const band = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...BAND })
+  const calls: Promise<unknown>[] = []
+  for (let at = 0; at < 6; at++) {
+    calls.push($.tool.call({ tool: 'Bash', command: `make deploy TARGET=prod N=${at}` }))
+    await sleep(30)
+  }
+  await band.redraw()
+  expect((await rowKeys(band)).length).toBe(5)
+  let isLastDone = false
+  void calls[5]!.then(() => (isLastDone = true))
+  await settle(clock, 9 * MINUTE)
+  await settle(clock, MINUTE)
+  await Promise.all(calls.slice(0, 5))
+  await sleep(40)
+  expect(isLastDone).toBe(false)
+  await clock.advance(SECOND)
+  await band.redraw()
+  await click(band, 'blast-run')
+  await calls[5]
+  expect(seen.ran).toBe(1)
   await band.unmount()
 })
 
